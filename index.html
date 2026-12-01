@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#f6f8fc" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+  <!-- политика безопасности: скрипты только свои, данные уходят только в Google Таблицу -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://cloud-api.yandex.net https://*.disk.yandex.net https://*.disk.yandex.ru https://*.storage.yandex.net https://api-seller.ozon.ru https://marketplace-api.wildberries.ru https://statistics-api.wildberries.ru https://returns-api.wildberries.ru; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <meta name="description" content="Учёт склада комплектующих, сборок ПК, продаж и займов" />
+  <title>OPEN Computers — учёт сборок</title>
+  <!-- установка на телефон, планшет и компьютер -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="icons/icon-32.png" sizes="32x32" type="image/png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="OPEN Учёт" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&family=Unbounded:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=5.86" />
+  <script src="boot.js?v=1"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand"><div class="brand-mark">O</div><div><strong>OPEN Computers</strong><span>учёт сборок ПК</span></div></div>
+      <div class="top-actions">
+        <button class="icon-btn" id="fbBtn" data-fb-open aria-label="Написать разработчику" title="Написать разработчику" hidden></button>
+        <button class="icon-btn bell-btn" id="bellBtn" data-action="nav" data-route="inbox" aria-label="Уведомления"></button>
+        <button class="icon-btn" id="themeBtn" data-action="theme-toggle" aria-label="Тёмная тема"></button>
+      </div>
+    </header>
+
+    <main id="app" class="content"></main>
+  </div>
+
+    <!-- меню слева (главное приложение — только для компьютера; на узком экране — заглушка .narrow-stub) -->
+    <nav class="bottom-nav" aria-label="Основная навигация">
+      <div class="nav-brand"><div class="brand-mark">O</div><div><strong>OPEN Computers</strong><span>учёт сборок ПК</span></div></div>
+      <button data-action="nav" data-route="dashboard" class="nav-item active" data-icon="home"><small>Обзор</small></button>
+      <button data-action="nav" data-route="warehouse" class="nav-item" data-icon="box"><small>Склад</small></button>
+      <div class="nav-sub" id="navSubWh" aria-hidden="true"></div>
+      <button data-action="nav" data-route="builder" class="nav-item primary" data-icon="plus"><small>Сборка</small></button>
+      <button data-action="nav" data-route="builds" class="nav-item" data-icon="tag"><small>Продажи</small></button>
+      <button data-action="nav" data-route="articles" class="nav-item" data-icon="layers"><small>Артикулы</small></button>
+      <button data-action="nav" data-route="clients" class="nav-item" data-icon="users"><small>Клиенты</small></button>
+      <button data-action="nav" data-route="staff" class="nav-item" data-icon="idcard"><small>Сотрудники</small></button>
+      <button data-action="nav" data-route="finance" class="nav-item" data-icon="wallet"><small>Финансы</small></button>
+      <button data-action="nav" data-route="settings" class="nav-item desktop-only" data-icon="sliders"><small>Настройки</small></button>
+      <button data-action="nav-more" class="nav-item nav-more" data-icon="more" aria-haspopup="dialog"><small>Ещё</small></button>
+    </nav>
+  <div id="finRoot"></div>
+  <div id="onbRoot"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="modalRoot"></div>
+  <div id="pickerRoot"></div>
+  <div id="lockRoot"></div>
+  <div id="dialogRoot"></div>
+  <!-- узкий экран (уже 1024 px или окно выше, чем шире): учёт работает только на компьютере -->
+  <div class="narrow-stub" role="alert"><div class="ns-card"><div class="brand-mark">O</div><h1>Учёт работает на компьютере</h1><p>Откройте OPEN Computers на мониторе или ноутбуке. Если вы уже за компьютером — растяните окно браузера шире: от 1024 пикселей приложение откроется само.</p></div></div>  <script src="catalog.js?v=3.9"></script>
+  <script src="catalog-gpu.js?v=3.14"></script>
+  <script src="catalog-ram.js?v=3.15"></script>
+  <script src="catalog-drives.js?v=3.16"></script>
+  <script src="catalog-psu.js?v=3.21"></script>
+  <script src="catalog-case.js?v=3.22"></script>
+  <script src="sheets-script.js?v=3.64"></script>
+  <script src="feedback.js?v=2"></script>
+  <script src="app.js?v=5.96"></script>
+</body>
+</html>

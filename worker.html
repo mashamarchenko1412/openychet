@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#4969e9" />
+  <!-- приложение сотрудника: только свои скрипты, данные — только через скрипт Google Таблицы -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; media-src 'self' blob:; connect-src https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <meta name="description" content="Приложение сотрудника: приёмка, сборка и отправка" />
+  <title>OPEN · Сотрудник</title>
+  <link rel="manifest" href="worker.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="OPEN Сотрудник" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&family=Unbounded:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=5.86" />
+  <link rel="stylesheet" href="worker.css?v=20" />
+</head>
+<body class="wk">
+  <main id="wk" class="wk-main"></main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="dialogRoot"></div>
+  <script src="catalog.js?v=3.9"></script>
+  <script src="catalog-gpu.js?v=3.14"></script>
+  <script src="catalog-ram.js?v=3.15"></script>
+  <script src="catalog-drives.js?v=3.16"></script>
+  <script src="catalog-psu.js?v=3.21"></script>
+  <script src="catalog-case.js?v=3.22"></script>
+  <script src="feedback.js?v=2"></script>
+  <script src="worker-demo.js?v=1"></script>
+  <script src="worker.js?v=24"></script>
+</body>
+</html>

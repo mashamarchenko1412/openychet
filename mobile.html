@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#4969e9" />
+  <!-- те же правила безопасности, что у главного приложения: скрипты только свои, данные — только в облако владельца и в API площадок -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://cloud-api.yandex.net https://*.disk.yandex.net https://*.disk.yandex.ru https://*.storage.yandex.net https://api-seller.ozon.ru https://marketplace-api.wildberries.ru https://statistics-api.wildberries.ru https://returns-api.wildberries.ru; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <meta name="description" content="Учёт склада, сборок, продаж и денег на телефоне и планшете" />
+  <title>OPEN Computers</title>
+  <link rel="manifest" href="mobile.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="OPEN Учёт" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&family=Unbounded:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="mobile.css?v=28" />
+  <script src="mobile-boot.js?v=2"></script>
+</head>
+<body class="m-app">
+  <div class="m-stack" id="stack"></div>
+  <nav class="m-nav" id="nav" aria-label="Разделы"></nav>
+  <div class="m-toast" id="mToast" role="status" aria-live="polite"></div>
+  <div id="sheetRoot"></div>
+  <div id="mLock"></div>
+  <!-- места, которые ждёт app.js; здесь он работает без своего экрана, поэтому они скрыты -->
+  <div id="deskHome" class="m-deskhome" aria-hidden="true">
+    <input id="bName" type="hidden" />
+    <div class="app-shell"><main id="app"></main></div>
+    <div id="finRoot"></div><div id="onbRoot"></div><div id="toast"></div><div id="modalRoot"></div>
+    <div id="pickerRoot"></div><div id="lockRoot"></div><div id="dialogRoot"></div>
+    <button id="bellBtn" tabindex="-1"></button><button id="fbBtn" tabindex="-1"></button><button id="themeBtn" tabindex="-1"></button>
+  </div>
+  <script src="catalog.js?v=3.9"></script>
+  <script src="catalog-gpu.js?v=3.14"></script>
+  <script src="catalog-ram.js?v=3.15"></script>
+  <script src="catalog-drives.js?v=3.16"></script>
+  <script src="catalog-psu.js?v=3.21"></script>
+  <script src="catalog-case.js?v=3.22"></script>
+  <script src="sheets-script.js?v=3.64"></script>
+  <script src="feedback.js?v=2"></script>
+  <script src="app.js?v=5.96"></script>
+  <script src="mobile.js?v=31"></script>
+</body>
+</html>
