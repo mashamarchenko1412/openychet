@@ -18,6 +18,42 @@
   const later = fn => setTimeout(fn, 0); // не requestAnimationFrame: в фоне он не идёт
   const deskRender = window.render;     // компьютерная отрисовка страниц — для настроек и отчётов
 
+  /* ---------- пружина, как в iOS ----------
+     Задаётся «затуханием» (1 — без отскока, 0.8 — лёгкий отскок) и «откликом» в секундах (меньше — быстрее).
+     Движение всегда продолжается с текущего места и с текущей скоростью, поэтому его можно перехватить на середине.
+     rest — с какой точностью считать, что пружина остановилась (для пикселей 0.1, для долей 0.002). */
+  function spring(apply, { damping = 1, response = .35, value = 0, rest = .1 } = {}) {
+    const s = { x: value, v: 0, to: value, damping, response, rest, raf: 0, last: 0, done: null };
+    const frame = now => {
+      const dt = Math.min(.05, Math.max(.001, (now - s.last) / 1000)); s.last = now;
+      const k = (2 * Math.PI / s.response) ** 2, c = 4 * Math.PI * s.damping / s.response, n = 4, h = dt / n;
+      for (let i = 0; i < n; i++) { s.v += (-k * (s.x - s.to) - c * s.v) * h; s.x += s.v * h; }
+      if (Math.abs(s.x - s.to) < s.rest && Math.abs(s.v) < s.rest * 10) { s.raf = 0; s.x = s.to; s.v = 0; apply(s.x, 0); const d = s.done; s.done = null; if (d) d(); return; }
+      apply(s.x, s.v);
+      s.raf = requestAnimationFrame(frame);
+    };
+    s.set = (to, o = {}) => {
+      s.to = to;
+      if (o.v != null) s.v = o.v;
+      if (o.damping) s.damping = o.damping;
+      if (o.response) s.response = o.response;
+      s.done = o.done || null;
+      if (reduce() || document.hidden) return s.jump(to);
+      if (!s.raf) { s.last = performance.now(); s.raf = requestAnimationFrame(frame); }
+    };
+    // сразу в точку (палец тянет — элемент идёт за ним один к одному)
+    s.jump = (to, v = 0) => { if (s.raf) cancelAnimationFrame(s.raf); s.raf = 0; s.x = s.to = to; s.v = v; apply(to, v); const d = s.done; s.done = null; if (d) d(); };
+    apply(value, 0);
+    return s;
+  }
+  // куда «докатится» брошенное пальцем — формула прокрутки iOS
+  const project = (v, d = .99) => v / 1000 * d / (1 - d);
+  // за краем элемент идёт за пальцем всё туже, а не упирается
+  const rubber = (over, dim, c = .55) => over * dim * c / (dim + c * Math.abs(over));
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  // скорость пальца по последним точкам (px/с); старые точки (палец остановился) не считаются
+  const velocity = pts => { const last = pts[pts.length - 1]; if (!last) return 0; const recent = pts.filter(p => last[0] - p[0] < 100); const a = recent[0]; return last[0] - a[0] > 8 ? (last[1] - a[1]) / (last[0] - a[0]) * 1000 : 0; };
+
   /* ---------- тема и цвет оформления: из настроек учёта, как на компьютере ---------- */
   function mApply() {
     const r = document.documentElement;
@@ -97,8 +133,10 @@
   const afterRw = [];
   const whenReady = fn => { if (rewinding) afterRw.push(fn); else fn(); };
   const rwDone = () => { if (!rewinding) return; rewinding = false; clearTimeout(rwTimer); afterRw.splice(0).forEach(f => f()); };
+  let mountingRoot = false; // корень раздела рисуется без стрелки «назад» (см. head)
   function mount(scr) {
-    scr.el.innerHTML = scr.html();
+    mountingRoot = !!scr.root;
+    try { scr.el.innerHTML = scr.html(); } finally { mountingRoot = false; }
     wireHead(scr);
     fitAll(scr.el);
     if (scr.after) scr.after(scr);
@@ -204,7 +242,7 @@
   /* ---------- детали разметки ---------- */
   const chev = () => ic('chevronRight', 'm-chev');
   const head = ({ back: b = false, title = '', right = '' } = {}) => `<header class="m-head">
-    <div class="m-head-side">${b ? `<button class="m-icon-btn" data-act="back" aria-label="Назад">${ic('chevronLeft')}</button>` : ''}</div>
+    <div class="m-head-side">${b && !mountingRoot ? `<button class="m-icon-btn" data-act="back" aria-label="Назад">${ic('chevronLeft')}</button>` : ''}</div>
     <div class="m-head-title">${esc(title)}</div>
     <div class="m-head-side">${right}</div></header>`;
   const titleBlock = (h, p) => `<div class="m-title"><h1>${esc(h)}</h1>${p ? `<p>${esc(p)}</p>` : ''}</div>`;
@@ -1512,24 +1550,6 @@
   /* =====================================================================================
      ЕЩЁ, УВЕДОМЛЕНИЯ, КАРТОЧКА ПРОДАЖИ
      ===================================================================================== */
-  function moreScreen() {
-    return {
-      nav: true,
-      html() {
-        const n = unreadCount();
-        return rootHead('Ещё') + `<div class="m-body">${titleBlock('Ещё', companyName())}
-          ${plate(row({ icon: ic('wallet'), title: 'Финансы', sub: 'Счета, операции, отчёты, займы', act: 'go', args: { r: 'finance' } })
-            + row({ icon: ic('users'), title: 'Клиенты', sub: 'База, сервис, гарантия', act: 'go', args: { r: 'clients' } })
-            + row({ icon: ic('idcard'), title: 'Сотрудники', sub: 'Карточки, оплата, журнал работ', act: 'go', args: { r: 'staff' } })
-            + row({ icon: ic('layers'), title: 'Артикулы и шаблоны', sub: 'Для маркетплейсов', act: 'go', args: { r: 'articles' } }))}
-          ${plate(row({ icon: ic('bell'), title: 'Уведомления', sub: n ? `Новых: ${n}` : 'Новых нет', act: 'bell' })
-            + row({ icon: ic('sliders'), title: 'Настройки', sub: 'Компания, вид, безопасность, синхронизация', act: 'go', args: { r: 'settings' } })
-            + (window.OCFeedback && OCFeedback.ready() ? row({ icon: ic('chat'), title: 'Написать разработчику', sub: 'Ошибка, идея или вопрос', act: 'fb' }) : ''))}
-          ${plate(`<label class="m-toggle"><span class="m-row-main"><b>Тёмная тема</b><small>Только на этом устройстве</small></span><input type="checkbox" data-act-input="dark"${resolvedTheme() === 'dark' ? ' checked' : ''}><span class="m-switch"></span></label>`)}
-          <p class="m-note">Синхронизация: ${esc(syncStatusText())}</p></div>`;
-      }
-    };
-  }
   function openInbox() { push(inboxScreen()); }
   function inboxScreen() {
     return {
@@ -1598,20 +1618,163 @@
   }
   const tourEndAll = () => { tourState.done = true; try { localStorage.setItem(STORAGE_KEY + '_tour', JSON.stringify(tourState)); } catch (e) {} setTab(0); };
 
-  /* ---------- нижнее меню ---------- */
+  /* ---------- нижнее меню ----------
+     Плашка выбранного раздела — отдельный слой. При смене раздела она переезжает пружиной и на ходу чуть
+     увеличивается, как «линза» в iOS. Её можно тянуть пальцем: подсвечивается раздел под ней, отпустил — открылся
+     (брошенная плашка докатывается по инерции). «Ещё» — не раздел, а меню, которое вылетает вверх из кнопки;
+     выбранный в нём раздел становится пятой вкладкой со своим значком и названием. */
+  const MORE_ITEMS = [
+    { k: 'finance', icon: 'wallet', name: 'Финансы', screen: () => financeScreen() },
+    { k: 'clients', icon: 'users', name: 'Клиенты', screen: () => clientsScreen() },
+    { k: 'staff', icon: 'idcard', name: 'Сотрудники', screen: () => staffScreen() },
+    { k: 'articles', icon: 'file', name: 'Артикулы и шаблоны', short: 'Артикулы', screen: () => articlesScreen() },
+    { k: 'settings', icon: 'sliders', name: 'Настройки', screen: () => settingsScreen() }
+  ];
+  let tab = 0, moreKey = '';
+  const moreItem = () => MORE_ITEMS.find(m => m.k === moreKey) || MORE_ITEMS[0];
   const TABS = [
     { icon: 'home', name: 'Обзор', screen: homeScreen },
     { icon: 'box', name: 'Склад', screen: stockScreen },
     { icon: 'layers', name: 'Сборка', screen: buildScreen },
     { icon: 'tag', name: 'Продажи', screen: salesScreen },
-    { icon: 'more', name: 'Ещё', screen: moreScreen }
+    { icon: 'more', name: 'Ещё', screen: () => moreItem().screen() }
   ];
-  let tab = 0;
-  function renderNav() {
-    $m('nav').innerHTML = TABS.map((t, i) => `<button class="m-nav-item${i === tab ? ' is-on' : ''}" data-act="tab" data-i="${i}"${i === tab ? ' aria-current="page"' : ''}>${ic(t.icon)}<span>${t.name}</span></button>`).join('');
+  const navEl = $m('nav');
+  let pill = null, pillX = null, pillL = null;
+  const navItems = () => [...navEl.querySelectorAll('.m-nav-item')];
+  const navStep = () => { const it = navItems(); return it[1] ? it[1].offsetLeft - it[0].offsetLeft : 0; };
+  // плашка: сдвиг, «линза» (увеличение, пока её тянут или она едет) и лёгкое растяжение по скорости
+  function pillPaint() {
+    if (!pill || !pillX || !pillL) return;
+    const x = pillX.x, l = pillL.x, st = Math.min(.08, Math.abs(pillX.v) / 9000);
+    pill.style.transform = `translate3d(${x.toFixed(2)}px,0,0) scale(${(1 + .1 * l + st).toFixed(4)},${(1 + .1 * l - st * .5).toFixed(4)})`;
+    pill.style.setProperty('--lift', l.toFixed(3));
+    const step = navStep(), lit = step ? clamp(Math.round(x / step), 0, TABS.length - 1) : tab;
+    navItems().forEach((b, i) => b.classList.toggle('is-lit', i === lit));
   }
+  function renderNav() {
+    if (!pill) {
+      navEl.innerHTML = `<span class="m-nav-pill" aria-hidden="true"></span>` + TABS.map((t, i) => `<button class="m-nav-item" type="button" data-act="tab" data-i="${i}"${i === 4 ? ' aria-haspopup="menu" aria-expanded="false"' : ''}></button>`).join('');
+      pill = navEl.querySelector('.m-nav-pill');
+      pillX = spring(pillPaint, { response: .34 });
+      pillL = spring(pillPaint, { response: .25, rest: .002 });
+      later(() => pillX.jump(tab * navStep())); // встать на место, когда меню уже имеет размеры
+    }
+    const m = tab === 4 ? moreItem() : null;
+    navItems().forEach((b, i) => {
+      const t = i === 4 && m ? { icon: m.icon, name: m.short || m.name } : TABS[i];
+      const html = `${ic(t.icon)}<span>${esc(t.name)}</span>`;
+      if (b.dataset.html !== t.name) { b.innerHTML = html; b.dataset.html = t.name; }
+      b.classList.toggle('is-on', i === tab);
+      if (i === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+    pillTo(tab);
+  }
+  /* плашка едет к разделу; при переезде через несколько вкладок ненадолго «приподнимается» */
+  function pillTo(i, v) {
+    const step = navStep();
+    if (!step) return later(() => pillX.jump(i * navStep()));
+    const to = i * step;
+    if (Math.abs(pillX.to - to) < .5 && v == null) return;
+    const far = Math.abs(pillX.x - to) > step * .5;
+    pillX.set(to, { damping: v == null ? 1 : .82, response: .34, v });
+    if (far && !navDrag) { pillL.set(1, { response: .18 }); setTimeout(() => { if (!navDrag) pillL.set(0, { response: .32 }); }, 150); }
+  }
+  window.addEventListener('resize', () => { if (pillX && !navDrag) pillX.jump(tab * navStep()); }, { passive: true });
+
+  /* перетаскивание плашки пальцем */
+  let navDrag = null, navSwallow = 0;
+  navEl.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button > 0 || document.body.classList.contains('no-nav')) return;
+    navDrag = { id: e.pointerId, x0: e.clientX, px: pillX.x, on: false, pts: [[e.timeStamp, e.clientX]] };
+  });
+  navEl.addEventListener('pointermove', e => {
+    const d = navDrag;
+    if (!d || e.pointerId !== d.id) return;
+    const dx = e.clientX - d.x0;
+    if (!d.on) {
+      if (Math.abs(dx) < 8) return;
+      d.on = true; // дальше плашка идёт за пальцем точно на столько, на сколько он сдвинулся от точки касания
+      try { navEl.setPointerCapture(e.pointerId); } catch (err) {}
+      navEl.classList.add('is-drag');
+      pillL.set(1, { response: .2 });
+      if (menuOpen) closeMenu(true);
+    }
+    d.pts.push([e.timeStamp, e.clientX]); if (d.pts.length > 8) d.pts.shift();
+    const step = navStep(), max = (TABS.length - 1) * step;
+    let x = d.px + e.clientX - d.x0;
+    if (x < 0) x = -rubber(-x, step); else if (x > max) x = max + rubber(x - max, step);
+    pillX.jump(x, velocity(d.pts));
+  });
+  const navEnd = e => {
+    const d = navDrag;
+    if (!d || e.pointerId !== d.id) return;
+    navDrag = null;
+    if (!d.on) return;
+    navEl.classList.remove('is-drag');
+    navSwallow = Date.now();
+    const v = e.type === 'pointercancel' ? 0 : velocity(d.pts), step = navStep();
+    const i = e.type === 'pointercancel' ? tab : clamp(Math.round((pillX.x + project(v, .98)) / step), 0, TABS.length - 1); // инерция короче, чем у прокрутки: вкладки рядом
+    pillL.set(0, { response: .32 });
+    pillX.set(i * step, { v, damping: .8, response: .34 });
+    if (i === 4) openMenu();
+    else if (i !== tab || stack.length > 1) setTab(i);
+  };
+  navEl.addEventListener('pointerup', navEnd);
+  navEl.addEventListener('pointercancel', navEnd);
+
+  /* меню «Ещё»: вылетает вверх из кнопки и прячется туда же */
+  const menuRoot = document.createElement('div');
+  menuRoot.className = 'm-menu-root';
+  menuRoot.innerHTML = `<div class="m-menu-scrim" data-act="menu-close"></div><div class="m-menu" id="moreMenu" role="menu" aria-label="Ещё"></div>`;
+  document.body.appendChild(menuRoot);
+  const menuEl = menuRoot.querySelector('.m-menu'), menuScrim = menuRoot.querySelector('.m-menu-scrim');
+  let menuOpen = false;
+  const menuP = spring(p => {
+    const o = clamp(p * 1.5, 0, 1);
+    menuEl.style.opacity = o.toFixed(3);
+    menuEl.style.transform = `scale(${(.35 + .65 * p).toFixed(4)})`;
+    menuScrim.style.opacity = clamp(p, 0, 1).toFixed(3);
+    menuRoot.classList.toggle('is-shown', p > .001 || menuOpen);
+  }, { rest: .002 });
+  function menuHtml() {
+    const n = unreadCount(), cur = tab === 4 ? moreKey || MORE_ITEMS[0].k : '';
+    const it = m => `<button type="button" class="m-menu-item${cur === m.k ? ' is-on' : ''}" role="menuitem" data-act="menu-go" data-k="${m.k}">${ic(m.icon)}<span>${esc(m.name)}</span></button>`;
+    return `<div class="m-menu-group">${MORE_ITEMS.slice(0, 4).map(it).join('')}</div>
+      <div class="m-menu-group">${it(MORE_ITEMS[4])}<button type="button" class="m-menu-item" role="menuitem" data-act="menu-bell">${ic('bell')}<span>Уведомления</span>${n ? `<em>${n}</em>` : ''}</button>
+        ${window.OCFeedback && OCFeedback.ready() ? `<button type="button" class="m-menu-item" role="menuitem" data-act="menu-fb">${ic('chat')}<span>Написать разработчику</span></button>` : ''}</div>
+      <div class="m-menu-group"><label class="m-menu-item m-menu-toggle">${ic('moon')}<span>Тёмная тема</span><input type="checkbox" data-act-input="dark"${resolvedTheme() === 'dark' ? ' checked' : ''}><i class="m-switch"></i></label></div>`;
+  }
+  function openMenu() {
+    menuOpen = true;
+    menuEl.innerHTML = menuHtml();
+    const nr = navEl.getBoundingClientRect(), more = navItems()[4].getBoundingClientRect();
+    menuEl.style.right = Math.max(8, innerWidth - nr.right) + 'px';
+    menuEl.style.bottom = (innerHeight - nr.top + 10) + 'px';
+    menuRoot.classList.add('is-shown');
+    // меню растёт из кнопки «Ещё»: точка начала — над её серединой
+    const mw = menuEl.offsetWidth, mh = menuEl.offsetHeight, ml = innerWidth - parseFloat(menuEl.style.right) - mw;
+    menuEl.style.transformOrigin = `${(more.left + more.width / 2 - ml).toFixed(1)}px ${(mh + 10 + more.height / 2).toFixed(1)}px`;
+    navItems()[4].setAttribute('aria-expanded', 'true');
+    navEl.classList.add('is-menu');
+    menuP.set(1, { damping: .86, response: .34 });
+    later(() => { const f = menuEl.querySelector('.m-menu-item'); if (f) f.focus({ preventScroll: true }); });
+  }
+  function closeMenu(keepPill) {
+    if (!menuOpen) return;
+    menuOpen = false;
+    navItems()[4].setAttribute('aria-expanded', 'false');
+    navEl.classList.remove('is-menu');
+    menuP.set(0, { damping: 1, response: .24, done: () => { if (!menuOpen) menuRoot.classList.remove('is-shown'); } });
+    if (!keepPill) pillTo(tab); // меню закрыли без выбора — плашка возвращается к открытому разделу
+  }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuOpen) { closeMenu(); navItems()[4].focus(); } });
+  /* раздел из меню «Ещё» становится пятой вкладкой */
+  function openMore(k) { moreKey = k; setTab(4, false, true); }
+
   /* раздел нижнего меню: все открытые поверх экраны закрываются, корень раздела проявляется на месте */
-  function setTab(i, first) {
+  function setTab(i, first, force) {
+    if (menuOpen) closeMenu(true);
     HOSTS.forEach(h => {
       if (!h.scr) return;
       const el = h.el(), s = h.scr; h.scr = null;
@@ -1619,13 +1782,15 @@
       if (h.id === 'fb') h.close(); else if (el) $m('deskHome').appendChild(el);
     });
     if ($m('modalRoot').querySelector('.modal-back')) { closePicker(); $m('modalRoot').innerHTML = ''; document.body.classList.remove('modal-open'); }
-    if (!first && i === tab && stack.length === 1) { stack[0].el.scrollTo({ top: 0, behavior: reduce() ? 'auto' : 'smooth' }); return; }
+    if (i === 4 && !moreKey) moreKey = MORE_ITEMS[0].k;
+    if (!first && !force && i === tab && stack.length === 1) { stack[0].el.scrollTo({ top: 0, behavior: reduce() ? 'auto' : 'smooth' }); return; }
     if (rewinding) afterRw.length = 0; // отложенные записи для экранов, которые сейчас закрываются, больше не нужны
     if (hist > 0 && !rewinding) { rewinding = true; ignorePop++; history.go(-hist); hist = 0; rwTimer = setTimeout(() => { ignorePop = 0; rwDone(); }, 800); }
     stack.splice(0).forEach(s => { if (s.onPop) s.onPop(s); s.el.remove(); });
     tab = i;
     renderNav();
     const scr = makeScreen(TABS[i].screen());
+    scr.root = true;
     stack.push(scr);
     if (!first) scr.el.classList.add('is-tab');
     $m('stack').appendChild(scr.el);
@@ -1641,11 +1806,11 @@
     if (r === 'builder') return setTab(2);
     if (r === 'builds') { if (f) SL.stage = f; return setTab(3); }
     if (r === 'stock-add') return act('stock-add');
-    if (r === 'finance' || r === 'reports' || r === 'pend') { FN.tab = r === 'reports' ? 'reports' : 'overview'; if (r === 'pend') return act('pend-all'); setTab(4); return push(financeScreen()); }
-    if (r === 'clients') { CL.tab = ['service', 'warranty'].includes(t) ? t : 'clients'; setTab(4); return push(clientsScreen()); }
-    if (r === 'staff') { setTab(4); return push(staffScreen()); }
-    if (r === 'articles' || r === 'templates') { AR.tab = r === 'templates' ? 'templates' : 'articles'; setTab(4); return push(articlesScreen()); }
-    if (r === 'settings') { setTab(4); return push(settingsScreen()); }
+    if (r === 'finance' || r === 'reports' || r === 'pend') { FN.tab = r === 'reports' ? 'reports' : 'overview'; if (r === 'pend') return act('pend-all'); return openMore('finance'); }
+    if (r === 'clients') { CL.tab = ['service', 'warranty'].includes(t) ? t : 'clients'; return openMore('clients'); }
+    if (r === 'staff') return openMore('staff');
+    if (r === 'articles' || r === 'templates') { AR.tab = r === 'templates' ? 'templates' : 'articles'; return openMore('articles'); }
+    if (r === 'settings') return openMore('settings');
     push(soonScreen('Раздел', 'box'));
   }
 
@@ -1678,12 +1843,67 @@
   const origUnlock = window.unlockApp;
   window.unlockApp = () => { origUnlock(); $m('mLock').innerHTML = ''; };
 
+  /* ---------- жест «назад»: смахнуть экран от левого края, как в iPhone ----------
+     Экран идёт за пальцем один к одному, предыдущий выезжает из-под него. Отпустил дальше середины (или смахнул
+     быстро) — экран уходит, иначе возвращается на место. Только в приложении с экрана «Домой»: в Safari этот жест
+     занят самим браузером. В пошаговом сценарии на втором шаге и дальше жест не работает — там «назад» ведёт на шаг. */
+  const standalone = () => navigator.standalone === true || !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  const stackEl = $m('stack');
+  let edge = null;
+  stackEl.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    if (e.touches.length !== 1 || t.clientX > 24 || stack.length < 2 || !standalone() || sheetOpen() || menuOpen) return;
+    const cur = top();
+    if (cur.flow && !cur.flow.done && cur.flow.trail.length) return;
+    edge = { x0: t.clientX, y0: t.clientY, on: false, pts: [[e.timeStamp, t.clientX]], cur, prev: stack[stack.length - 2], x: 0 };
+  }, { passive: true });
+  stackEl.addEventListener('touchmove', e => {
+    const g = edge;
+    if (!g) return;
+    const t = e.touches[0], dx = t.clientX - g.x0, dy = t.clientY - g.y0;
+    if (!g.on) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { edge = null; return; } // это прокрутка
+      if (dx < 10) return;
+      g.on = true;
+      g.cur.el.classList.add('is-swipe'); g.prev.el.classList.add('is-swipe');
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    }
+    e.preventDefault();
+    g.pts.push([e.timeStamp, t.clientX]); if (g.pts.length > 8) g.pts.shift();
+    const w = stackEl.clientWidth;
+    g.x = Math.max(0, t.clientX - g.x0);
+    const k = Math.min(1, g.x / w);
+    g.cur.el.style.transform = `translate3d(${g.x}px,0,0)`;
+    g.prev.el.style.transform = `translate3d(${(-22 * (1 - k)).toFixed(2)}%,0,0)`;
+    g.prev.el.style.filter = `brightness(${(.86 + .14 * k).toFixed(3)})`;
+  }, { passive: false });
+  const edgeEnd = e => {
+    const g = edge;
+    if (!g) return;
+    edge = null;
+    if (!g.on) return;
+    const v = e.type === 'touchcancel' ? 0 : velocity(g.pts), go = g.x + project(v, .99) > stackEl.clientWidth / 2;
+    // снимаем «палец» — дальше экраны доезжают обычным переходом с того места, где их отпустили
+    [g.cur, g.prev].forEach(s => { s.el.classList.remove('is-swipe'); s.el.style.transform = ''; s.el.style.filter = ''; });
+    if (go) { g.cur.el.classList.add('is-leaving'); g.prev.el.classList.remove('is-behind'); back(); }
+  };
+  stackEl.addEventListener('touchend', edgeEnd);
+  stackEl.addEventListener('touchcancel', edgeEnd);
+
   /* ---------- нажатия ---------- */
   document.addEventListener('click', async e => {
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled || b.tagName === 'INPUT') return;
     const a = b.dataset.act, d = b.dataset, cur = top();
-    if (a === 'tab') setTab(+d.i);
+    if (a === 'tab') {
+      if (Date.now() - navSwallow < 400) return; // это был конец перетаскивания плашки, а не нажатие
+      const i = +d.i;
+      if (i === 4) { if (menuOpen) closeMenu(); else openMenu(); } else setTab(i);
+    }
+    else if (a === 'menu-close') closeMenu();
+    else if (a === 'menu-go') { if (d.k === 'clients') CL.tab = 'clients'; if (d.k === 'finance') FN.tab = 'overview'; openMore(d.k); }
+    else if (a === 'menu-bell') { closeMenu(); openInbox(); }
+    else if (a === 'menu-fb') { closeMenu(); const t = document.createElement('button'); t.setAttribute('data-fb-open', ''); document.body.appendChild(t); t.click(); t.remove(); }
     else if (a === 'back') back();
     else if (a === 'go') goRoute(d.r, d.f || '', d.t || '');
     else if (a === 'desk') act(d.a, Object.fromEntries(Object.entries(d).filter(([k]) => !['act', 'a'].includes(k))));
@@ -1746,7 +1966,7 @@
     else if (a === 'first') push(firstScreen());
     else if (a === 'first-new') push(companyStep());
     else if (a === 'first-name') { const v = ($m('fcName') || {}).value || ''; if (!v.trim()) return mToast('Напишите название — его можно поменять потом'); data.settings.companyName = v.trim(); onb = { done: true, step: 0 }; onbSave(); save(); push(tourScreen(0)); }
-    else if (a === 'first-sync') { onb = { done: true, step: 0 }; onbSave(); setTab(4); push(settingsScreen()); push(setPageScreen('sync')); }
+    else if (a === 'first-sync') { onb = { done: true, step: 0 }; onbSave(); openMore('settings'); push(setPageScreen('sync')); }
     else if (a === 'first-demo') { tourState.done = true; try { localStorage.setItem(STORAGE_KEY + '_tour', JSON.stringify(tourState)); } catch (err) {} loadDemo(); setTab(0); }
     // PIN
     else if (a === 'pin') lockKey(d.k);

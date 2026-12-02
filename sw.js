@@ -4,14 +4,14 @@
    Важно для iPhone/iPad: Safari не открывает страницу, если service worker отдаёт
    ответ-перенаправление (Netlify перенаправляет /index.html → /). Поэтому все ответы
    «очищаются» от перенаправлений, а саму страницу храним только под адресом «./». */
-const CACHE = 'open-computers-v6.72';
+const CACHE = 'open-computers-v6.78';
 // значки и манифест из логотипа компании рисует само приложение (applyHomeIcon в app.js) и кладёт в этот кэш
 const ICON_CACHE = 'open-computers-icons';
-const SHELL = ['./', 'boot.js?v=1', 'styles.css?v=5.86', 'catalog.js?v=3.9', 'catalog-gpu.js?v=3.14', 'catalog-ram.js?v=3.15', 'catalog-drives.js?v=3.16',
-  'catalog-psu.js?v=3.21', 'catalog-case.js?v=3.22', 'sheets-script.js?v=3.64', 'feedback.js?v=2', 'app.js?v=5.96', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
+const SHELL = ['./', 'boot.js?v=1', 'styles.css?v=5.89', 'catalog.js?v=3.9', 'catalog-gpu.js?v=3.14', 'catalog-ram.js?v=3.15', 'catalog-drives.js?v=3.16',
+  'catalog-psu.js?v=3.21', 'catalog-case.js?v=3.22', 'sheets-script.js?v=3.64', 'feedback.js?v=2', 'app.js?v=6.01', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
   'icons/mp/market.png', 'icons/mp/ozon.png', 'icons/mp/wb.png', 'icons/mp/avito.png', 'icons/mp/atol.png',
   // приложение для телефона и планшета (mobile.html)
-  'mobile-boot.js?v=2', 'mobile.css?v=28', 'mobile.js?v=31', 'mobile.webmanifest'];
+  'mobile-boot.js?v=2', 'mobile.css?v=30', 'mobile.js?v=33', 'mobile.webmanifest'];
 
 /* копия ответа без признака «перенаправлен» — такой Safari принимает */
 async function clean(res) {

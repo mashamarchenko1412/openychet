@@ -160,9 +160,12 @@ h1, h2, h3 { text-wrap: balance; }
 .m-screen.is-behind { transform: translateX(-22%); filter: brightness(.86); pointer-events: none; }
 .m-screen.is-leaving { transform: translateX(100%); pointer-events: none; }
 .m-screen.is-next, .m-screen.is-leaving { box-shadow: -12px 0 32px -12px #0000004d; }
-/* смена раздела в нижнем меню: без сдвига вбок, содержимое проявляется на месте */
-.m-screen.is-tab { animation: mTab var(--m-mid) var(--m-ease) both; }
-@keyframes mTab { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+/* экран тянут пальцем от левого края (жест «назад»): идёт за пальцем без задержки */
+.m-screen.is-swipe { transition: none !important; will-change: transform; }
+.m-screen.is-swipe:last-child { box-shadow: -12px 0 32px -12px #0000004d; }
+/* смена раздела в нижнем меню: как в iOS — без сдвига, раздел коротко проявляется на месте (движется только плашка меню) */
+.m-screen.is-tab { animation: mTab 160ms ease-out both; }
+@keyframes mTab { from { opacity: .35; } to { opacity: 1; } }
 
 .m-body {
   padding: 4px calc(var(--m-gutter) + var(--m-right)) calc(var(--m-nav) + 40px + var(--m-bottom)) calc(var(--m-gutter) + var(--m-left));
@@ -232,19 +235,70 @@ h1, h2, h3 { text-wrap: balance; }
   padding: 4px; border-radius: 26px;
   background: var(--m-plate); box-shadow: var(--m-shadow), 0 0 0 1px var(--m-hair);
   transition: transform var(--m-screen) var(--m-ease), opacity var(--m-mid) var(--m-ease);
+  touch-action: none;  /* плашку тянут пальцем вбок — браузер не должен перехватывать жест */
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .m-app.no-nav .m-nav { transform: translateY(calc(100% + 24px + var(--m-bottom))); opacity: 0; pointer-events: none; }
+/* плашка выбранного раздела: отдельный слой, её двигает пружина из mobile.js (переезд, перетаскивание, «линза») */
+.m-nav-pill {
+  position: absolute; z-index: 0; top: 4px; bottom: 4px; left: 4px;
+  width: calc((100% - 8px) / 5);
+  border-radius: 22px; background: var(--m-press);
+  /* пока плашку тянут, она «приподнимается»: тень и тонкая обводка проявляются вместе с увеличением */
+  box-shadow: 0 10px 24px -6px rgb(11 18 38 / calc(var(--lift, 0) * .5)), 0 0 0 1px rgb(11 18 38 / calc(var(--lift, 0) * .1));
+  pointer-events: none; will-change: transform;
+}
 .m-nav-item {
+  position: relative; z-index: 1;
   min-height: 56px; min-width: 0;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
   border: 0; border-radius: 22px; background: none;
   color: var(--m-ink-2); font-size: 12px; font-weight: 600; line-height: 1;
-  transition: color var(--m-fast) var(--m-ease), background-color var(--m-fast) var(--m-ease), transform var(--m-fast) var(--m-ease);
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--m-fast) var(--m-ease), transform var(--m-fast) var(--m-ease);
 }
 .m-nav-item span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-nav-item .ic { transition: transform var(--m-mid) var(--m-ease); }
 .m-nav-item:active { transform: scale(.94); }
-.m-nav-item.is-on { color: var(--m-ink); background: var(--m-press); }
-.m-nav-item.is-on .ic { stroke-width: 2.2; }
+/* раздел под плашкой — тёмный; пока плашку тянут, подсветка идёт за ней */
+.m-nav-item.is-lit { color: var(--m-ink); }
+.m-nav-item.is-lit .ic { stroke-width: 2.2; }
+.m-nav.is-drag .m-nav-item { transform: none; }
+.m-nav.is-drag .m-nav-item.is-lit .ic { transform: scale(1.12); }
+.m-nav.is-menu { z-index: 31; }  /* меню открыто — нижняя панель над затемнением: «Ещё» его и закрывает */
+.m-nav.is-menu .m-nav-item[data-i="4"] { color: var(--m-ink); }
+.m-nav-item:focus-visible { outline: 2px solid var(--m-accent-ink); outline-offset: -2px; }
+
+/* меню «Ещё»: вылетает вверх из кнопки (точку начала и пружину задаёт mobile.js) */
+.m-menu-root { position: fixed; inset: 0; z-index: 30; visibility: hidden; }
+.m-menu-root.is-shown { visibility: visible; }
+.m-menu-scrim { position: absolute; inset: 0; background: var(--m-scrim); opacity: 0; }
+.m-menu {
+  position: absolute; width: min(280px, calc(100vw - 24px)); max-height: calc(100dvh - 120px); overflow-y: auto;
+  padding: 6px 0; border-radius: var(--m-r-lg);
+  background: var(--m-plate); color: var(--m-ink);
+  box-shadow: 0 18px 48px -12px #0b122673, 0 0 0 1px var(--m-hair);
+  opacity: 0; will-change: transform, opacity;
+}
+.m-menu-group + .m-menu-group { margin-top: 6px; padding-top: 6px; border-top: 6px solid var(--m-field); }
+.m-menu-item {
+  width: 100%; min-height: 50px; display: flex; align-items: center; gap: 14px;
+  padding: 0 18px; border: 0; background: none; color: inherit;
+  font: inherit; font-size: var(--m-t-md); font-weight: 600; text-align: left; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.m-menu-item + .m-menu-item { box-shadow: inset 52px 1px 0 -51px var(--m-hair); }
+.m-menu-item .ic { width: 22px; height: 22px; color: var(--m-accent-ink); }
+.m-menu-item > span { flex: 1; min-width: 0; }
+.m-menu-item:active, .m-menu-item:focus-visible { background: var(--m-press); outline: 0; }
+.m-menu-item.is-on { background: var(--m-field); }
+.m-menu-item em { min-width: 24px; height: 24px; padding: 0 7px; border-radius: 12px; background: var(--m-ink); color: var(--m-plate); font-style: normal; font-size: 13px; font-weight: 800; line-height: 24px; text-align: center; font-variant-numeric: tabular-nums; }
+.m-menu-toggle { cursor: pointer; }
+.m-menu-toggle input { position: absolute; opacity: 0; pointer-events: none; }
+.m-menu-toggle .m-switch { flex: none; }
+.m-menu-toggle input:checked + .m-switch { background: var(--m-accent); }
+.m-menu-toggle input:checked + .m-switch::after { transform: translateX(20px); }
+.m-menu-toggle input:focus-visible + .m-switch { outline: 3px solid var(--m-accent-ink); outline-offset: 2px; }
 
 /* нижняя панель с главной кнопкой — в зоне большого пальца */
 .m-dock {
