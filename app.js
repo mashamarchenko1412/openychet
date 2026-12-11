@@ -11,6 +11,11 @@
 const STORAGE_KEY = 'buildflow';
 const SYNC_KEY = 'buildflow_sync';
 const DATA_VERSION = 3;
+/* обновления: APP_BUILD — номер выпуска (тот же в worker.js; version.json пишет «Выпуск обновлений/release.js»).
+   DATA_MIN — с какого выпуска понятны нынешние данные: migrate*() отбрасывают незнакомые поля, поэтому более
+   старое приложение не должно их сохранять. Поменялся вид данных — DATA_MIN = новый APP_BUILD */
+const APP_BUILD = 1;
+const DATA_MIN = 1;
 const FALLBACK_CAT = 'Прочее';
 
 const DEFAULT_CATEGORIES = [
@@ -58,7 +63,7 @@ const YA_CLIENT_ID = '795fb6cd73f445a584a7e19d4aba2369';
 const YA_API = 'https://cloud-api.yandex.net/v1/disk';
 const YA_FILE = 'app:/data.json';
 const DEFAULT_SETTINGS = {
-  apiUrl: '', apiKey: '', autoSync: true, cloud: 'google', yaToken: '', yaLogin: '',
+  apiUrl: '', apiKey: '', autoSync: true, cloud: 'google', yaToken: '', yaLogin: '', appUrl: '',
   defaultTax: 5, taxOn: true, buyinOn: true, lowStock: 1, checklistOn: false, checkPhoto: true, checkItems: 'Тест пройден\nДрайверы установлены',
   theme: 'auto', bgStyle: 'graphite', accent: '#4969e9', workshop3d: false, dateFormat: 'dmyt', blur: true, banners: true, returnsSync: false, ozReturnsSync: false, wbReturnsSync: false, avReturnsSync: false,
   buildNameTemplate: 'Игровой ПК #{n}', buildWarnings: true,
@@ -76,7 +81,8 @@ const ICONS = {
   home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>',
   box: '<path d="M21 8 12 3 3 8v8l9 5 9-5V8z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
-  more: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+  store: '<path d="M4 9.5V20h16V9.5"/><path d="M3 4h18l1 5a3 3 0 0 1-5 1.5A3 3 0 0 1 12 12a3 3 0 0 1-5-1.5A3 3 0 0 1 2 9z"/><path d="M10 20v-5h4v5"/>',
+  more:'<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
   chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01"/>',
   bell: '<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   star: '<path d="m12 3.2 2.7 5.5 6 .9-4.4 4.2 1 6-5.3-2.8-5.4 2.8 1-6-4.3-4.2 6-.9z"/>',
@@ -277,8 +283,11 @@ function migrateSettings(s) {
     apiKey: String(s.apiKey || ''),
     autoSync: s.autoSync !== false,
     cloud: s.cloud === 'yandex' ? 'yandex' : 'google', // где хранится копия данных: Google Таблица или Яндекс Диск
+    // что у магазинов общее (true) и что у каждого своё (false); продажи, сборки, скупка и ремонты — всегда свои
+    shopShare: (o => ({ stock: !!o.stock, money: !!o.money, staff: !!o.staff, clients: o.clients !== false }))(s.shopShare && typeof s.shopShare === 'object' ? s.shopShare : {}),
     yaToken: /^[\w.-]{20,400}$/.test(String(s.yaToken || '')) ? String(s.yaToken) : '', // ключ входа в Яндекс — только на этом устройстве
     yaLogin: String(s.yaLogin || '').slice(0, 100),
+    appUrl: /^https:\/\/[^\s"<>]+$/.test(String(s.appUrl || '').trim()) ? String(s.appUrl).trim().slice(0, 200) : '', // адрес приложения в интернете — для QR-кода телефона
     defaultTax: Math.min(100, Math.max(0, num(s.defaultTax, D.defaultTax))),
     taxOn: s.taxOn !== false, // false — налоги не считаются нигде: ни в прибыли сборок, ни в отчётах
     buyinOn: s.buyinOn !== false, // подвкладка «Скупка и trade-in» на складе
@@ -469,7 +478,7 @@ function migrateBuild(b) {
     // кто собрал (и когда) и кто продал; у старых сборок время сборки берём из номера — он создаётся из времени
     check: b.check && typeof b.check === 'object' ? { ok: (Array.isArray(b.check.ok) ? b.check.ok : []).map(String).slice(0, 12), photos: objs(b.check.photos).filter(p => p.id).map(p => ({ id: String(p.id), at: normDate(p.at), by: num(p.by) || 0 })).slice(0, 6), at: normDate(b.check.at), by: num(b.check.by) || 0 } : null,
     soldAt: normDate(b.soldAt), shippedBy: num(b.shippedBy) || 0, // когда сотрудник оформил продажу и кто отгрузил: до конца дня это можно отменить в его приложении
-    builtBy: num(b.builtBy) || 0, soldBy: num(b.soldBy) || 0, builtAt: normDate(b.builtAt) || (num(b.id) > 1e15 ? toLocalInput(new Date(num(b.id) / 1000)) : ''),
+    shop: String(b.shop || '').slice(0, 40), builtBy: num(b.builtBy) || 0, soldBy: num(b.soldBy) || 0, builtAt: normDate(b.builtAt) || (num(b.id) > 1e15 ? toLocalInput(new Date(num(b.id) / 1000)) : ''),
     returned: !!b.returned,
     mv: Math.max(0, num(b.mv)), // когда сборку последний раз перенесли в другой статус: порядок карточек на доске продаж
     ret: migrateRet(b.ret), retLog: objs(b.retLog).map(migrateRet).filter(Boolean).slice(-20), // возврат, оформленный вручную, и закрытые возвраты
@@ -524,7 +533,7 @@ let myStaff = (() => { try { return num(localStorage.getItem(STAFF_KEY)) || 0; }
 function migrateStaff(x) {
   x = x || {};
   const p = x.pay && typeof x.pay === 'object' ? x.pay : {}, m = v => round2(Math.max(0, num(v)));
-  return { id: num(x.id) || uid(), name: String(x.name || '').trim().slice(0, 60) || 'Сотрудник', role: STAFF_ROLES.includes(x.role) ? x.role : 'Другое',
+  return { id: num(x.id) || uid(), shop: String(x.shop || '').slice(0, 40), name: String(x.name || '').trim().slice(0, 60) || 'Сотрудник', role: STAFF_ROLES.includes(x.role) ? x.role : 'Другое',
     phone: String(x.phone || '').trim().slice(0, 32), note: String(x.note || '').slice(0, 300), active: x.active !== false, at: normDate(x.at) || nowInput(), until: normDate(x.until), // until — когда ушёл в архив: оклад считается до этого месяца
     pay: { base: m(p.base), perBuild: m(p.perBuild), salePct: Math.min(100, m(p.salePct)), saleBase: p.saleBase === 'revenue' ? 'revenue' : 'profit', perRepair: m(p.perRepair) },
     priceList: num(x.priceList) || 0, // прайс-лист сдельных работ
@@ -585,14 +594,14 @@ function setDevice(id, patch) {
 /* клиент — карточка покупателя; продажи ссылаются на неё через clientId */
 function migrateClient(c) {
   c = c || {};
-  return { id: num(c.id) || uid(), name: String(c.name || '').trim().slice(0, 80), phone: String(c.phone || '').trim().slice(0, 32),
+  return { id: num(c.id) || uid(), shop: String(c.shop || '').slice(0, 40), name: String(c.name || '').trim().slice(0, 80), phone: String(c.phone || '').trim().slice(0, 32),
     email: String(c.email || '').trim().slice(0, 80), note: String(c.note || '').slice(0, 300), at: normDate(c.at) || nowInput() };
 }
 /* сервисное обращение: гарантийный или платный ремонт. Этапы: принят → диагностика → ремонт или замена → готов → выдан */
 const SV_STAGE = { received: 'Принят', diag: 'Диагностика', repair: 'Ремонт', replace: 'Замена', ready: 'Готов к выдаче', issued: 'Выдан' };
 function migrateTicket(t) {
   t = t || {};
-  return { id: num(t.id) || uid(), no: Math.max(1, Math.floor(num(t.no, 1))), clientId: num(t.clientId) || 0, buildId: num(t.buildId) || 0,
+  return { id: num(t.id) || uid(), shop: String(t.shop || '').slice(0, 40), no: Math.max(1, Math.floor(num(t.no, 1))), clientId: num(t.clientId) || 0, buildId: num(t.buildId) || 0,
     device: String(t.device || '').slice(0, 100), problem: String(t.problem || '').slice(0, 500), kit: String(t.kit || '').slice(0, 200),
     paid: !!t.paid, master: num(t.master) || 0, stage: SV_STAGE[t.stage] ? t.stage : 'received', fix: t.fix === 'repair' || t.fix === 'replace' ? t.fix : '',
     diag: String(t.diag || '').slice(0, 500), work: String(t.work || '').slice(0, 500),
@@ -608,7 +617,7 @@ function migrateTicket(t) {
 const BI_STATUS = { eval: 'Оценка', stocked: 'На складе', whole: 'Продаём целиком', declined: 'Отказ' };
 function migrateBuyin(t) {
   t = t || {};
-  return { id: num(t.id) || uid(), no: Math.max(1, Math.floor(num(t.no, 1))), at: normDate(t.at) || nowInput(), doneAt: normDate(t.doneAt),
+  return { id: num(t.id) || uid(), shop: String(t.shop || '').slice(0, 40), no: Math.max(1, Math.floor(num(t.no, 1))), at: normDate(t.at) || nowInput(), doneAt: normDate(t.doneAt),
     clientId: num(t.clientId) || 0, kind: t.kind === 'parts' ? 'parts' : 'pc', title: String(t.title || '').slice(0, 100), cond: String(t.cond || '').slice(0, 300),
     items: objs(t.items).map(x => ({ name: String(x.name || '').trim().slice(0, 120), cat: String(x.cat || FALLBACK_CAT), qty: Math.max(1, Math.floor(num(x.qty, 1))), price: round2(Math.max(0, num(x.price))) })).filter(x => x.name),
     method: t.method === 'tradein' ? 'tradein' : 'cash', payAcc: String(t.payAcc || ''),
@@ -624,10 +633,13 @@ let myLoc = (() => { try { return localStorage.getItem(LOC_KEY) || ''; } catch (
 function migrateLocations(list) {
   const out = [];
   objs(list).forEach(l => {
-    const id = String(l.id || ''), name = String(l.name || '').trim().slice(0, 40);
-    if (id && name && !out.some(x => x.id === id)) out.push({ id, name, addr: String(l.addr || '').trim().slice(0, 120) });
+    const id = String(l.id || ''), old = !l.kind && id === 'loc_main' && String(l.name || '').trim() === 'Основной склад'; // первая точка стала магазином — и название по умолчанию тоже
+    const name = old ? 'Основной магазин' : String(l.name || '').trim().slice(0, 40);
+    // kind: 'store' — магазин (торговая точка), 'wh' — только склад. Раньше вида не было: первая точка — магазин, остальные — склады
+    if (id && name && !out.some(x => x.id === id)) out.push({ id, name, addr: String(l.addr || '').trim().slice(0, 120), kind: l.kind === 'store' || l.kind === 'wh' ? l.kind : out.length ? 'wh' : 'store' });
   });
-  return out.length ? out : [{ id: 'loc_main', name: 'Основной склад', addr: '' }];
+  if (out.length && !out.some(l => l.kind === 'store')) out[0].kind = 'store'; // хотя бы один магазин есть всегда
+  return out.length ? out : [{ id: 'loc_main', name: 'Основной магазин', addr: '', kind: 'store' }];
 }
 function migrateLocs(v) {
   const out = {};
@@ -641,10 +653,38 @@ function migrateMove(m) {
     from: String(m.from || ''), to: String(m.to || ''), note: String(m.note || '').slice(0, 200), status: m.status === 'transit' ? 'transit' : 'done',
     items: objs(m.items).map(i => ({ stockId: num(i.stockId), name: String(i.name || '').slice(0, 120), n: Math.max(1, Math.floor(num(i.n, 1))) })).filter(i => i.stockId) };
 }
-const activeLocIn = d => (d.locations.some(l => l.id === myLoc) ? myLoc : d.locations[0].id);
-/* выравнивание раскладки по точкам с общим остатком */
-function syncLocs(d = data) {
-  const ids = d.locations.map(l => l.id), act = activeLocIn(d), transit = new Map();
+/* ---------- Склады и магазины (02.12.2026) ----------
+   Точка бывает двух видов: магазин (kind 'store') — торговая точка со своими продажами, сборками, скупкой и ремонтами —
+   и склад (kind 'wh') — только хранение товара, общий для всех магазинов. Что у магазинов общее, а что своё
+   (товар, деньги, сотрудники, клиенты), выбирается в настройках: settings.shopShare.
+   Записи помечаются магазином (поле shop); без пометки — первый магазин (у сборки сотрудника — его магазин).
+   Какой магазин открыт, помнит само устройство (SHOP_KEY): '' — «Все магазины», видно всё сразу.
+   Всё приложение читает данные через data: это DB, у которого списки продаж, денег и т. п. отфильтрованы по
+   открытому магазину. Синхронизация, маркетплейсы, нумерация и отчёты читают DB — всё целиком. */
+const SHOP_KEY = 'buildflow_shop';
+let curShopId = (() => { try { return localStorage.getItem(SHOP_KEY) || ''; } catch (e) { return ''; } })();
+const SHOP_ALWAYS = ['builds', 'buyins', 'service']; // у каждого магазина свои всегда
+const SHOP_GROUPS = { money: ['accounts', 'ops', 'recurring', 'debts'], staff: ['staff', 'workLog'], clients: ['clients'] }; // свои или общие — по настройке
+const SHOP_KEYS = new Set([...SHOP_ALWAYS, ...Object.values(SHOP_GROUPS).flat()]);
+const storesIn = d => d.locations.filter(l => l.kind === 'store');
+const mainStoreIn = d => storesIn(d)[0] || d.locations[0];
+const multiShopIn = d => storesIn(d).length > 1;
+const curShopIn = d => (multiShopIn(d) && storesIn(d).some(l => l.id === curShopId) ? curShopId : '');
+// магазин записи: своя пометка; у сотрудника — точка его приложения; у сборки из приложения сотрудника — магазин сборщика
+function recShopIn(d, k, x) {
+  const st = storesIn(d), ok = id => !!id && st.some(l => l.id === id);
+  if (ok(x.shop)) return x.shop;
+  if (k === 'staff' && x.app && ok(x.app.loc)) return x.app.loc;
+  if (k === 'builds' && x.builtBy) { const s = d.staff.find(v => v.id === x.builtBy); if (s) { if (ok(s.shop)) return s.shop; if (s.app && ok(s.app.loc)) return s.app.loc; } }
+  return (st[0] || d.locations[0]).id;
+}
+// магазин, где сейчас работает устройство: открытый; при «Все магазины» — точка устройства, если это магазин, иначе первый
+const workShopIn = d => curShopIn(d) || (storesIn(d).some(l => l.id === myLoc) ? myLoc : mainStoreIn(d).id);
+const activeLocIn = d => curShopIn(d) || (d.locations.some(l => l.id === myLoc) ? myLoc : mainStoreIn(d).id);
+/* выравнивание раскладки по точкам с общим остатком; списание — сначала с точки устройства, потом со складов, потом с других магазинов */
+function syncLocs(d = DB) {
+  const act = activeLocIn(d), transit = new Map();
+  const ids = d.locations.map(l => l.id), order = [act, ...d.locations.filter(l => l.kind === 'wh' && l.id !== act).map(l => l.id), ...ids.filter(i => i !== act && !d.locations.some(l => l.id === i && l.kind === 'wh'))];
   d.moves.filter(m => m.status === 'transit').forEach(m => m.items.forEach(i => transit.set(i.stockId, (transit.get(i.stockId) || 0) + i.n)));
   d.stock.forEach(x => {
     const locs = migrateLocs(x.locs);
@@ -652,7 +692,7 @@ function syncLocs(d = data) {
     Object.keys(locs).forEach(k => { if (!ids.includes(k)) { locs[ids[0]] = (locs[ids[0]] || 0) + locs[k]; delete locs[k]; } });
     let diff = x.qty - sum(Object.values(locs), v => v) - (transit.get(x.id) || 0);
     if (diff > 0) locs[act] = (locs[act] || 0) + diff;
-    for (const k of [act, ...ids.filter(i => i !== act)]) {
+    for (const k of order) {
       if (diff >= 0) break;
       const take = Math.min(locs[k] || 0, -diff);
       locs[k] = (locs[k] || 0) - take; diff += take;
@@ -700,7 +740,7 @@ function migrateDebt(d) {
     termValue, termUnit, note, startAt,
     acc: String(d.acc || ''), // счёт, на который пришли деньги (и с которого платим по умолчанию)
     dueAt: dueFrom(startAt, termValue, termUnit),
-    payments, closedAt: ''
+    payments, closedAt: '', shop: String(d.shop || '').slice(0, 40)
   };
   refreshDebtClosed(debt);
   return debt;
@@ -761,12 +801,12 @@ function migrateTax(t) {
 }
 function migrateAccount(a) {
   a = a || {};
-  return { id: String(a.id || uid()), name: String(a.name || 'Счёт').slice(0, 40), kind: ACC_KINDS[a.kind] ? a.kind : 'bank', opening: round2(num(a.opening)), archived: !!a.archived };
+  return { id: String(a.id || uid()), shop: String(a.shop || '').slice(0, 40), name: String(a.name || 'Счёт').slice(0, 40), kind: ACC_KINDS[a.kind] ? a.kind : 'bank', opening: round2(num(a.opening)), archived: !!a.archived };
 }
 function migrateOp(o) {
   o = o || {};
   const type = ['in', 'out', 'transfer'].includes(o.type) ? o.type : 'out';
-  return { id: String(o.id || uid()), at: normDate(o.at) || nowInput(), type, amount: round2(Math.max(0, num(o.amount))), acc: String(o.acc || ''), toAcc: type === 'transfer' ? String(o.toAcc || '') : '',
+  return { id: String(o.id || uid()), shop: String(o.shop || '').slice(0, 40), at: normDate(o.at) || nowInput(), type, amount: round2(Math.max(0, num(o.amount))), acc: String(o.acc || ''), toAcc: type === 'transfer' ? String(o.toAcc || '') : '',
     cat: type === 'transfer' ? '' : String(o.cat || (type === 'in' ? 'other_in' : 'other_out')), party: String(o.party || '').slice(0, 80), note: String(o.note || '').slice(0, 200), rec: String(o.rec || ''), staff: num(o.staff) || 0 }; // staff — выплата сотруднику
 }
 /* начало регулярного платежа: отметок о прошлых месяцах храним 60 — если старые отрезаны, начало сдвигаем, чтобы они не создались заново */
@@ -777,7 +817,7 @@ function recFrom(r) {
 }
 function migrateRecurring(r) {
   r = r || {};
-  return { id: String(r.id || uid()), name: String(r.name || 'Платёж').slice(0, 60), type: r.type === 'in' ? 'in' : 'out', amount: round2(Math.max(0, num(r.amount))), cat: String(r.cat || 'rent'),
+  return { id: String(r.id || uid()), shop: String(r.shop || '').slice(0, 40), name: String(r.name || 'Платёж').slice(0, 60), type: r.type === 'in' ? 'in' : 'out', amount: round2(Math.max(0, num(r.amount))), cat: String(r.cat || 'rent'),
     acc: String(r.acc || ''), day: Math.min(28, Math.max(1, Math.floor(num(r.day, 1)))), from: recFrom(r), done: (Array.isArray(r.done) ? r.done : []).map(String).sort().slice(-60), off: !!r.off };
 }
 /* прайс-лист сдельных работ и записи о сделанной работе. В записи цена и сумма сохраняются:
@@ -790,7 +830,7 @@ function migratePriceList(l) {
     items: objs(l.items).map(i => ({ id: num(i.id) || uid(), group: String(i.group || 'Прочее').slice(0, 40), name: String(i.name || '').trim().slice(0, 100), price: round2(Math.max(0, num(i.price))), unit: WORK_UNITS[i.unit] ? i.unit : 'pc' })).filter(i => i.name) };
 }
 function migrateWork(w) {
-  return { id: num(w.id) || uid(), staff: num(w.staff) || 0, item: num(w.item) || 0, name: String(w.name || 'Работа').slice(0, 100), group: String(w.group || '').slice(0, 40), unit: WORK_UNITS[w.unit] ? w.unit : 'pc',
+  return { id: num(w.id) || uid(), shop: String(w.shop || '').slice(0, 40), staff: num(w.staff) || 0, item: num(w.item) || 0, name: String(w.name || 'Работа').slice(0, 100), group: String(w.group || '').slice(0, 40), unit: WORK_UNITS[w.unit] ? w.unit : 'pc',
     price: round2(Math.max(0, num(w.price))), qty: Math.max(0, num(w.qty)), amount: round2(Math.max(0, num(w.amount))), at: normDate(w.at) || nowInput(), note: String(w.note || '').slice(0, 120),
     status: w.status === 'pending' || w.status === 'rejected' ? w.status : 'ok', // в начисления идут только подтверждённые
     auto: !!w.auto, build: num(w.build) || 0, ship: num(w.ship) || 0, // записана сама: при сборке или при отгрузке и какого компьютера
@@ -824,6 +864,7 @@ function migrate(raw) {
   adoptTemplateOffers(templatesList, articles);
   const d = {
     version: DATA_VERSION,
+    needBuild: Math.max(DATA_MIN, Math.floor(num(raw.needBuild)) || 0), // с какого выпуска приложения понятны эти данные
     stock: objs(raw.stock).map(migrateStock),
     builds: objs(raw.builds).map(migrateBuild),
     debts,
@@ -866,12 +907,75 @@ function loadRaw() {
 }
 
 let corruptNotice = false;
-let data;
-try { data = migrate(loadRaw()); }
+let DB; // все данные целиком; data — они же, но продажи, деньги и т. п. — только выбранного магазина (см. «Склады и магазины»)
+try { DB = migrate(loadRaw()); }
 catch (e) {
   try { localStorage.setItem(STORAGE_KEY + '_corrupt', localStorage.getItem(STORAGE_KEY) || ''); } catch (e2) {}
-  corruptNotice = true; data = migrate({});
+  corruptNotice = true; DB = migrate({});
 }
+/* приложение устарело для этих данных или сайт требует новый выпуск: ничего не сохраняем и не отправляем,
+   пока не обновится (экран «Нужно обновить», см. «Обновления»). why: local — данные сохранила более новая версия
+   на этом устройстве, cloud — в облаке данные более новой версии, site — выпуск стал обязательным */
+let updLock = DB.needBuild > APP_BUILD ? { need: DB.needBuild, why: 'local' } : null;
+/* data — те же данные, но списки магазина (SHOP_KEYS) — только открытого магазина. Добавление в такой список
+   (push) попадает в общий список с пометкой магазина; присвоение data.builds = data.builds.filter(...)
+   меняет только записи этого магазина, чужие остаются. Без выбранного магазина data отдаёт списки целиком */
+let scopeTick = 0;
+const scopeCache = new Map();
+const shopScoped = k => {
+  if (!SHOP_KEYS.has(k) || !curShopIn(DB)) return false;
+  if (SHOP_ALWAYS.includes(k)) return true;
+  const g = Object.keys(SHOP_GROUPS).find(x => SHOP_GROUPS[x].includes(k));
+  return !(DB.settings.shopShare || {})[g];
+};
+function shopTag(k, xs) {
+  if (!multiShopIn(DB)) return;
+  const s = workShopIn(DB);
+  xs.forEach(x => { if (x && typeof x === 'object' && !x.shop) x.shop = s; });
+}
+// новые записи в общем списке сразу получают пометку магазина
+function shopTagPush(k, arr) {
+  if (arr._shopTag) return;
+  Object.defineProperty(arr, '_shopTag', { value: 1 });
+  Object.defineProperty(arr, 'push', { value(...xs) { shopTag(k, xs); return Array.prototype.push.apply(this, xs); }, writable: true, configurable: true });
+  Object.defineProperty(arr, 'unshift', { value(...xs) { shopTag(k, xs); return Array.prototype.unshift.apply(this, xs); }, writable: true, configurable: true });
+}
+function shopList(k) {
+  const src = DB[k], shop = curShopIn(DB), c = scopeCache.get(k);
+  if (c && c.src === src && c.len === src.length && c.shop === shop && c.tick === scopeTick) return c.arr;
+  const arr = src.filter(x => recShopIn(DB, k, x) === shop);
+  Object.defineProperty(arr, 'push', { value(...xs) { DB[k].push(...xs); return Array.prototype.push.apply(arr, xs); }, writable: true, configurable: true });
+  Object.defineProperty(arr, 'unshift', { value(...xs) { DB[k].unshift(...xs); return Array.prototype.unshift.apply(arr, xs); }, writable: true, configurable: true });
+  scopeCache.set(k, { src, len: src.length, shop, tick: scopeTick, arr });
+  return arr;
+}
+const data = new Proxy({}, {
+  get(_, k) {
+    const v = DB[k];
+    if (!SHOP_KEYS.has(k) || !Array.isArray(v)) return v;
+    shopTagPush(k, v);
+    return shopScoped(k) ? shopList(k) : v;
+  },
+  set(_, k, v) {
+    if (shopScoped(k) && Array.isArray(v)) {
+      const shop = curShopIn(DB), keep = new Set(v);
+      const rest = DB[k].filter(x => recShopIn(DB, k, x) !== shop || keep.has(x)), have = new Set(rest);
+      const added = v.filter(x => !have.has(x));
+      shopTag(k, added);
+      DB[k] = rest.concat(added);
+    } else DB[k] = v;
+    scopeTick++;
+    return true;
+  },
+  has: (_, k) => k in DB,
+  ownKeys: () => Reflect.ownKeys(DB),
+  getOwnPropertyDescriptor(_, k) { const p = Object.getOwnPropertyDescriptor(DB, k); if (p) p.configurable = true; return p; },
+  deleteProperty: (_, k) => delete DB[k]
+});
+const multiShop = () => multiShopIn(DB);
+const stores = () => storesIn(DB);
+const curShop = () => curShopIn(DB);
+const mainStore = () => mainStoreIn(DB);
 try { ensureDevice(); } catch (e) {} // запись этого устройства в общих данных (в таблицу уйдёт после загрузки из неё)
 let route = 'dashboard';
 const app = $('app');
@@ -914,8 +1018,9 @@ let syncState = readSyncState();
 const writeSyncState = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncState)); } catch (e) {} };
 
 function persist() {
-  syncLocs();
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); return true; }
+  if (updLock) return false; // старая версия не перезаписывает данные — она могла потерять в них новые поля
+  syncLocs(); scopeTick++;
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(DB)); return true; }
   catch (e) { toast('Не удалось сохранить: на устройстве закончилось место'); return false; }
 }
 
@@ -937,7 +1042,7 @@ const cloudFrom = () => (yaMode() ? 'с Яндекс Диска' : 'из Google 
 const cloudOff = () => (yaMode() ? 'Яндекс Диск недоступен' : 'Google Таблица недоступна');
 const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1);
 // есть ли что терять: без операций, шаблонов и регулярных платежей приложение с одними финансами считалось бы пустым и молча заменялось данными таблицы
-const hasLocalData = () => !!(data.stock.length || data.builds.length || data.debts.length || data.ops.length || data.templates.length || data.recurring.length || data.clients.length || data.service.length || data.buyins.length || data.staff.length);
+const hasLocalData = () => !!(data.stock.length || DB.builds.length || DB.debts.length || DB.ops.length || data.templates.length || DB.recurring.length || DB.clients.length || DB.service.length || DB.buyins.length || DB.staff.length);
 /* эти настройки у каждого устройства свои и из таблицы не загружаются */
 const LOCAL_SETTINGS = ['theme', 'bgStyle', 'accent', 'blur', 'banners', 'returnsSync', 'ozReturnsSync', 'wbReturnsSync', 'avReturnsSync', 'pinHash', 'pinSalt', 'bioId', 'bioPub', 'bioAlg', 'autoLock', 'apiUrl', 'apiKey', 'autoSync', 'cloud', 'yaToken', 'yaLogin'];
 const BEFORE_CLOUD_KEY = STORAGE_KEY + '_before_cloud';
@@ -960,7 +1065,7 @@ function scheduleSync() {
 /* без секретов (ключ, PIN) */
 function exportData(forSync) {
   const s = Object.assign({}, data.settings, { apiKey: '', yaToken: '', pinHash: '', pinSalt: '', bioId: '', bioPub: '', bioAlg: 0 });
-  const out = Object.assign({}, data, { settings: s });
+  const out = Object.assign({}, DB, { settings: s });
   return out;
 }
 
@@ -976,7 +1081,7 @@ function deviceName() {
 const sheetDate = v => { const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?/); return m ? `${m[3]}.${m[2]}.${m[1]}${m[4] ? ' ' + m[4] : ''}` : ''; };
 const sheetCell = v => (typeof v === 'string' && /^[=+\-@]/.test(v) ? "'" + v : v); // чтобы текст не стал формулой
 function sheetTables() {
-  const { stock, builds, debts } = data;
+  const { stock, builds, debts } = DB;
   const sold = builds.filter(isSold);
   const onHand = stock.filter(x => x.qty > 0 && isArrived(x));
   const t = {
@@ -1019,7 +1124,7 @@ const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'май', 'июн'
 /* откуда оплачена закупка — для листа «Склад» */
 const stockPayText = x => (x.payAcc === 'later' ? 'Не указан счёт' : x.payAcc === 'none' ? 'Не учитывается' : (accById(x.payAcc) || accById(defAcc('purchases')) || { name: '' }).name);
 function sheetSpecs() {
-  const { stock, builds, debts } = data;
+  const { stock, builds, debts } = DB;
   const col = (h, t, w) => ({ h, t, w });
   const colors = SHEET_STATUS_COLORS;
   const sold = builds.filter(isSold);
@@ -1206,9 +1311,14 @@ function pushBody() {
 
 /* запрос к скрипту таблицы. Без своих заголовков: иначе браузер сначала шлёт
    «проверочный» запрос, который Google не принимает */
-async function callCloud(body) {
+async function callCloud(body, altKey) {
+  // устаревшее приложение данные не отправляет; номер выпуска уходит с каждым запросом — скрипт проверит его сам
+  if (updLock && body.action === 'push') throw new Error('приложение устарело — обновите его');
+  const asked = body;
+  body = Object.assign({ appBuild: APP_BUILD, needBuild: DB.needBuild }, body);
   if (yaMode()) {
     const j = await callYandex(body);
+    if (j && (j.update || Math.floor(num(j.needBuild)) > APP_BUILD)) setUpdLock(j.needBuild, 'cloud');
     if (j && j.ozon) setOzon(j.ozon);
     if (j && j.wb) setWb(j.wb);
     return j;
@@ -1216,18 +1326,26 @@ async function callCloud(body) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 30000);
   try {
-    const res = await fetch(apiUrl(), { method: 'POST', body: JSON.stringify(Object.assign({ key: data.settings.apiKey }, body)), signal: ctrl.signal, redirect: 'follow', cache: 'no-store' });
+    const res = await fetch(apiUrl(), { method: 'POST', body: JSON.stringify(Object.assign({ key: altKey || data.settings.apiKey, codeUrl: scriptCodeUrl() }, body)), signal: ctrl.signal, redirect: 'follow', cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     let j;
     try { j = await res.json(); } catch (e) { throw new Error('ответил не скрипт — проверьте адрес и доступ «Все»'); }
     if (j && j.v) syncState.scriptV = j.v; // версия кода в таблице — чтобы подсказать обновить его
+    if (j && 'lv' in j) syncState.scriptLv = +j.lv || 0; // 0 — код вставлен целиком, по-старому: загрузчик нужно вставить один раз вручную
+    if (j && (j.update || Math.floor(num(j.needBuild)) > APP_BUILD)) setUpdLock(j.needBuild, 'cloud');
+    else if (j && j.v) setTimeout(updRender, 0); // версия скрипта могла смениться — полоска «Обновите скрипт»
     if (j && j.market) setMarket(j.market);
     if (j && j.ozon) setOzon(j.ozon);
     if (j && j.wb) setWb(j.wb);
     if (j && j.avito) setAvito(j.avito);
     if (j && j.kassa) setKassa(j.kassa);
     if (j && j.ok && 'renderError' in j) syncState.renderError = j.renderError || '';
-    if (j && j.error === 'key') throw new Error('ключ не совпадает с ключом в скрипте');
+    if (j && j.error === 'key') {
+      const next = altKey ? '' : keyNextFor();
+      if (next) return await callCloud(asked, next); // смена ключа прервалась: таблица могла уже принять новый
+      throw new Error('ключ не подошёл. Если его сменили на другом устройстве, подключите это заново');
+    }
+    if (altKey && j && (j.ok || j.conflict || j.update)) adoptKey(altKey);
     if (j && j.error === 'busy') throw new Error('таблица занята другим устройством');
     return j || {};
   } catch (e) {
@@ -1236,6 +1354,69 @@ async function callCloud(body) {
     throw e;
   } finally { clearTimeout(timer); }
 }
+
+/* ---------- смена ключа таблицы ----------
+   Новый ключ приложение придумывает само и ЗАРАНЕЕ записывает на устройстве ({url, key, done}), потом просит таблицу
+   его принять. Пропала связь посреди смены — неизвестно, успела ли таблица; тогда при ответе «ключ не подошёл»
+   callCloud пробует записанный ключ и, если он подошёл, оставляет его. Запись не удаляется и после смены:
+   приложение, открытое во второй вкладке, может вернуть в настройки прежний ключ — запись это исправит. */
+const KEY_NEXT_KEY = STORAGE_KEY + '_keynext', KEY_SCRIPT = 21; // с этой версии скрипт умеет менять ключ и выдавать одноразовые коды
+let keyBusy = false;
+function keyNextRead() {
+  try { const v = JSON.parse(localStorage.getItem(KEY_NEXT_KEY) || 'null'); return v && v.url === apiUrl() && /^[A-Za-z0-9_-]{16,64}$/.test(v.key || '') ? v : null; } catch (e) { return null; }
+}
+function keyNextSave(v) {
+  try { localStorage.setItem(KEY_NEXT_KEY, JSON.stringify(v)); } catch (e) { return false; }
+  const back = keyNextRead();
+  return !!back && back.key === v.key;
+}
+const keyNextFor = () => { const v = keyNextRead(); return v && v.key !== data.settings.apiKey ? v.key : ''; };
+function adoptKey(key) {
+  data.settings.apiKey = key;
+  persist();
+  keyNextSave({ url: apiUrl(), key, done: true });
+  pairState = {};
+  toast('Ключ таблицы сменён');
+  if (!OC_MOBILE && route === 'settings') render();
+}
+/* скрипт в таблице ещё не умеет нового: новый обновляется кнопкой, старый — один раз вставить код вручную */
+async function askScriptUpdate(why) {
+  if ((syncState.scriptLv || 0) >= 1) {
+    if (await confirmBox(why + ' Он скачается сам, адрес таблицы не изменится.', 'Обновить скрипт', false)) await scriptUpdate();
+    return;
+  }
+  modal(`${modalHead('Сначала обновите скрипт таблицы')}
+    <div class="notice">${esc(why)} Как это сделать: ${SHEETS_UPDATE_STEPS}</div>
+    <button class="cta full" data-action="sheets-code">${ic('copy')} Код скрипта для таблицы</button>`);
+}
+async function rotateKey() {
+  if (keyBusy || onb.demo || !googleReady()) return;
+  if (updLock) return toast('Сначала обновите приложение');
+  const oldScript = 'Менять ключ умеет только новый скрипт таблицы.';
+  if (syncState.scriptV && syncState.scriptV < KEY_SCRIPT) return askScriptUpdate(oldScript);
+  if (!(await confirmBox('Сменить ключ таблицы?\n\nСтарый ключ перестанет работать сразу. Телефон, планшет и другие компьютеры отключатся, и их нужно будет подключить заново: телефон и планшет по новому QR-коду, компьютер — вписав новый ключ в это же поле. Изменения, которые они не успели отправить, останутся на них.\n\nДанные в таблице и приложение сотрудника смена ключа не затронет.', 'Сменить ключ'))) return;
+  keyBusy = true; keyBtn();
+  let sent = false;
+  try {
+    const probe = await callCloud({ action: 'kassa-info' }); // подходит ли нынешний ключ и какой скрипт в таблице
+    if ((syncState.scriptV || 1) < KEY_SCRIPT) { writeSyncState(); await askScriptUpdate(oldScript); return; }
+    if (!probe.ok && probe.error) throw new Error(probe.error);
+    const was = keyNextRead(), key = was && !was.done && was.key !== data.settings.apiKey ? was.key : newSyncKey();
+    if (!keyNextSave({ url: apiUrl(), key, done: false })) throw new Error('на устройстве закончилось место');
+    sent = true;
+    const r = await callCloud({ action: 'key-rotate', newKey: key });
+    sent = false;
+    if (r.ok) adoptKey(key);
+    else {
+      try { localStorage.removeItem(KEY_NEXT_KEY); } catch (e) {}
+      if (r.paste) { syncState.scriptLv = 0; await askScriptUpdate('Код в таблице вставлен давно и не умеет менять ключ.'); }
+      else throw new Error(r.error || 'ошибка скрипта');
+    }
+  } catch (e) {
+    toast(sent ? 'Связь прервалась во время смены ключа. Приложение само проверит, какой ключ действует, при следующей синхронизации' : 'Ключ не сменён: ' + ((e && e.message) || 'ошибка'));
+  } finally { keyBusy = false; keyBtn(); writeSyncState(); }
+}
+function keyBtn() { const b = $('keyRotate'); if (b) { b.disabled = keyBusy; b.textContent = keyBusy ? 'Меняю…' : 'Сменить ключ'; } }
 
 /* ---------- Синхронизация через Яндекс Диск ----------
    Сервера нет: то, что в Google делает скрипт таблицы, здесь делает само приложение. Данные лежат файлом data.json
@@ -1565,7 +1746,7 @@ async function dOzonPoll(force) {
       (await dOzPostings(new Date(now.getTime() - 30 * 864e5), now)).forEach(put);
       // привязанные отправления старше 30 дней, которые ещё не доехали, — по одному
       let extra = 0;
-      for (const b of data.builds) {
+      for (const b of DB.builds) {
         const m = b.ozon;
         if (!m || !m.postingId || seen.has(m.postingId) || D_OZ_FINAL.has(m.status) || extra >= 20) continue;
         extra++;
@@ -1586,7 +1767,7 @@ async function dOzonFinance(force) {
   const s = mpd.oz;
   if (!force && Date.now() - (s.finAt || 0) < 55 * 60000) return;
   const weekAgo = dYmd(new Date(Date.now() - 7 * 864e5)), need = {};
-  data.builds.forEach(b => {
+  DB.builds.forEach(b => {
     const m = b.ozon;
     if (!m || !m.postingId || (m.fin && m.fin.paidOn && m.fin.paidOn < weekAgo)) return;
     const o = s.orders[m.postingId];
@@ -1677,7 +1858,7 @@ async function dWbPoll(force) {
       }
       // статусы: свежие задания и привязанные, которые ещё не дошли до конца
       const ids = Object.keys(raw).map(Number);
-      data.builds.forEach(b => { const m = b.wb; if (m && m.orderId && !raw[m.orderId] && !WB_FINAL.has(m.status) && s.orders[m.orderId]) ids.push(+m.orderId); });
+      DB.builds.forEach(b => { const m = b.wb; if (m && m.orderId && !raw[m.orderId] && !WB_FINAL.has(m.status) && s.orders[m.orderId]) ids.push(+m.orderId); });
       const st = {};
       for (let i = 0; i < ids.length; i += 1000) {
         const sr = await dWbFetch('mp', '/api/v3/orders/status', 'POST', { orders: ids.slice(i, i + 1000) });
@@ -1706,7 +1887,7 @@ async function dWbFinance(force) {
   const s = mpd.wb;
   if (!force && Date.now() - (s.finAt || 0) < 55 * 60000) return;
   const weekAgo = dYmd(new Date(Date.now() - 7 * 864e5)), need = {};
-  data.builds.forEach(b => {
+  DB.builds.forEach(b => {
     const m = b.wb, o = m && s.orders[m.orderId];
     if (!m || !m.orderId || (m.fin && m.fin.paidOn && m.fin.paidOn < weekAgo)) return;
     if (b.status !== 'Продан' && !(o && o.status === 'sold')) return;
@@ -1791,15 +1972,15 @@ function dApplyFin(b, m, f) {
 async function dApply() {
   const oz = mpd.oz, wb = mpd.wb;
   const linked = b => (b.ozon && b.ozon.postingId && (oz.orders[b.ozon.postingId] || oz.fin[b.ozon.postingId])) || (b.wb && b.wb.orderId && (wb.orders[b.wb.orderId] || wb.fin[b.wb.orderId]));
-  if (!data.builds.some(linked)) return;
+  if (!DB.builds.some(linked)) return;
   // сначала свежие данные с Диска: другое устройство могло уже отметить то же самое
   if (!syncState.dirty && !syncState.paused) await pullCloud(false);
-  const before = JSON.parse(JSON.stringify(data.builds));
-  data.builds.forEach(b => {
+  const before = JSON.parse(JSON.stringify(DB.builds));
+  DB.builds.forEach(b => {
     if (b.ozon && b.ozon.postingId) { const o = oz.orders[b.ozon.postingId], f = oz.fin[b.ozon.postingId]; if (o) applyOzonOrder(b, o); if (f) dApplyFin(b, b.ozon, f); }
     if (b.wb && b.wb.orderId) { const o = wb.orders[b.wb.orderId], f = wb.fin[b.wb.orderId]; if (o) applyWbOrderApp(b, o); if (f) dApplyFin(b, b.wb, f); }
   });
-  if (JSON.stringify(before) === JSON.stringify(data.builds)) return;
+  if (JSON.stringify(before) === JSON.stringify(DB.builds)) return;
   notifyCloudChanges(before, 'Ozon');
   save();
   if (!overlayOpen) render();
@@ -1857,10 +2038,10 @@ async function callYandex(body) {
     const mp = { ozon: dInfo('oz'), wb: dInfo('wb') }; // заказы Ozon и WB — как их отдаёт скрипт Google при загрузке
     const meta = await yaMeta(YA_FILE);
     if (!meta) return Object.assign({ ok: true, rev: 0 }, mp);
-    const known = Number((meta.custom_properties || {}).rev) || 0;
-    if (body.rev > 0 && known === body.rev) return Object.assign({ ok: true, rev: known }, mp);
+    const known = Number((meta.custom_properties || {}).rev) || 0, need = Number((meta.custom_properties || {}).need) || 0;
+    if (body.rev > 0 && known === body.rev) return Object.assign({ ok: true, rev: known, needBuild: need }, mp);
     const f = await yaReadData();
-    return Object.assign({ ok: true, rev: Number(f.rev) || 1, data: f.data, device: f.device || '', updatedAt: f.updatedAt || '' }, mp);
+    return Object.assign({ ok: true, rev: Number(f.rev) || 1, data: f.data, device: f.device || '', updatedAt: f.updatedAt || '', needBuild: Math.max(need, Number(f.data && f.data.needBuild) || 0) }, mp);
   }
   if (a === 'ozon-poll') { await mpkLoad(); const found = await dOzonPoll(true); return { ok: true, found, ozon: dInfo('oz') }; }
   if (a === 'wb-poll') { await mpkLoad(); const found = await dWbPoll(true); return { ok: true, found, wb: dInfo('wb') }; }
@@ -1875,13 +2056,17 @@ async function callYandex(body) {
     if (meta) {
       info = meta.custom_properties || {};
       cur = Number(info.rev) || 0;
-      if (!cur) { info = await yaReadData(); cur = Number(info.rev) || 1; } // отметки нет — версию берём из самого файла
+      if (!cur) { info = await yaReadData(); cur = Number(info.rev) || 1; info.need = Number(info.data && info.data.needBuild) || 0; } // отметки нет — версию берём из самого файла
     }
+    // данные на Диске сохранила более новая версия приложения — эта их не перезапишет
+    const need = Number(info.need) || 0;
+    if (need > APP_BUILD) return { ok: false, update: true, needBuild: need, error: 'приложение устарело — обновите его' };
     if (!body.force && cur && cur !== (body.baseRev || 0)) return { ok: false, conflict: true, rev: cur, device: info.device || '', updatedAt: info.updatedAt || '' };
     const next = Math.max(cur, body.baseRev || 0) + 1, updatedAt = new Date().toISOString(), device = String(body.device || '');
+    const needNext = Math.max(need, Number(body.needBuild) || 0);
     await yaUpload(YA_FILE, JSON.stringify({ v: 1, rev: next, device, updatedAt, data: body.data }));
     // без отметки другие устройства всё равно увидят новое — просто скачают файл целиком
-    try { await yaJson('/resources?path=' + yaPath(YA_FILE), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ custom_properties: { rev: next, device, updatedAt } }) }); } catch (e) {}
+    try { await yaJson('/resources?path=' + yaPath(YA_FILE), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ custom_properties: { rev: next, device, updatedAt, need: needNext } }) }); } catch (e) {}
     return { ok: true, rev: next };
   }
   if (a === 'photo-put') {
@@ -1951,8 +2136,14 @@ function yaCatchToken() {
 }
 
 function syncFail(e, manual) {
+  if (updLock) { // устаревшее приложение: ничего не сохраняется — не пишем «данные сохранены»
+    syncState.lastError = 'Нужно обновить приложение — изменения отсюда не сохраняются';
+    if (manual) toast(syncState.lastError);
+    syncErrorShown = true;
+    return;
+  }
   syncState.lastError = (e && e.message) || 'ошибка сети';
-  if (manual) toast(cloudOff() + ' — данные сохранены на устройстве');
+  if (manual) toast(/^ключ не подошёл/.test(syncState.lastError) ? 'Таблица не приняла ключ. Если его сменили на другом устройстве, подключите это заново' : cloudOff() + ' — данные сохранены на устройстве');
   else if (!syncErrorShown) notify({ kind: 'error', title: cloudOff(), text: `${syncState.lastError}. Данные сохранены на устройстве и отправятся, когда связь появится.`, route: 'settings', key: 'syncerr-' + syncState.lastError + '-' + nowInput().slice(0, 13) });
   syncErrorShown = true;
 }
@@ -1963,10 +2154,11 @@ function syncDone(cloudRev, dirty) {
 
 /* данные из таблицы заменяют данные устройства; свои настройки устройства (тема, PIN, адрес таблицы) остаются */
 function applyCloud(cloud, cloudRev) {
+  if (cloud && Math.floor(num(cloud.needBuild)) > APP_BUILD) { setUpdLock(cloud.needBuild, 'cloud'); return; }
   const keep = data.settings;
   const next = migrate(cloud);
   LOCAL_SETTINGS.forEach(k => { next.settings[k] = keep[k]; });
-  data = next;
+  DB = next;
   persist();
   syncDone(cloudRev, false);
   writeSyncState();
@@ -2066,7 +2258,7 @@ async function pullCloud(manual) {
     const r = await callCloud({ action: 'pull', rev: syncState.rev || 0 });
     if (!r.ok) throw new Error(r.error || 'ошибка скрипта');
     if (r.rev && r.rev !== syncState.rev && r.data) {
-      const before = JSON.parse(JSON.stringify(data.builds));
+      const before = JSON.parse(JSON.stringify(DB.builds));
       applyCloud(r.data, r.rev);
       notifyCloudChanges(before, r.device);
       if (manual) toast('Загружены данные ' + cloudFrom());
@@ -2284,7 +2476,7 @@ const marketOrder = id => marketState.orders.find(o => o.id === String(id));
 const marketPlatform = () => (platforms().find(p => /маркет/i.test(p.name)) || { name: 'Яндекс Маркет' }).name;
 /* заказы, которые ещё не привязаны к сборке и не скрыты */
 function marketPending(all) {
-  const linked = new Set(data.builds.filter(b => b.market).map(b => b.market.orderId));
+  const linked = new Set(DB.builds.filter(b => b.market).map(b => b.market.orderId));
   const hidden = new Set(data.settings.marketHidden);
   return marketState.orders.filter(o => !linked.has(o.id) && (all || (!hidden.has(o.id) && MARKET_ACTIVE.has(o.status))));
 }
@@ -2431,7 +2623,7 @@ function setOzon(m) {
 const ozonOrder = id => ozonState.orders.find(o => o.id === String(id));
 const ozonPlatform = () => (platforms().find(p => /ozon|озон/i.test(p.name)) || { name: 'Ozon' }).name;
 function ozonPending(all) {
-  const linked = new Set(data.builds.filter(b => b.ozon).map(b => b.ozon.postingId));
+  const linked = new Set(DB.builds.filter(b => b.ozon).map(b => b.ozon.postingId));
   const hidden = new Set(data.settings.ozonHidden);
   return ozonState.orders.filter(o => !linked.has(o.id) && (all || (!hidden.has(o.id) && OZON_ACTIVE.has(o.status))));
 }
@@ -2601,7 +2793,7 @@ function setWb(m) {
 const wbOrder = id => wbState.orders.find(o => o.id === String(id));
 const wbPlatform = () => (platforms().find(p => /wildberries|вайлдберриз|\bwb\b/i.test(p.name)) || { name: 'Wildberries' }).name;
 function wbPending(all) {
-  const linked = new Set(data.builds.filter(b => b.wb).map(b => b.wb.orderId));
+  const linked = new Set(DB.builds.filter(b => b.wb).map(b => b.wb.orderId));
   const hidden = new Set(data.settings.wbHidden);
   return wbState.orders.filter(o => !linked.has(o.id) && (all || (!hidden.has(o.id) && wbActive(o))));
 }
@@ -2759,7 +2951,7 @@ function setAvito(m) {
 const avOrder = id => avState.orders.find(o => o.id === String(id));
 const avPlatform = () => (platforms().find(p => /авито|avito/i.test(p.name)) || { name: 'Авито' }).name;
 function avPending(all) {
-  const linked = new Set(data.builds.filter(b => b.avito).map(b => b.avito.orderId));
+  const linked = new Set(DB.builds.filter(b => b.avito).map(b => b.avito.orderId));
   const hidden = new Set(data.settings.avHidden);
   return avState.orders.filter(o => !linked.has(o.id) && (all || (!hidden.has(o.id) && AV_ACTIVE.has(o.status))));
 }
@@ -2937,7 +3129,7 @@ let returnsState = (() => { try { return JSON.parse(localStorage.getItem(RET_KEY
 if (!Array.isArray(returnsState.list)) returnsState.list = [];
 const returnsOn = () => (googleReady() || yaReady()) && (data.settings.returnsSync === true || data.settings.ozReturnsSync === true || data.settings.wbReturnsSync === true || data.settings.avReturnsSync === true);
 const findReturn = id => returnsState.list.find(x => x.id === String(id));
-const returnBuild = x => data.builds.find(b => (retSrc(x) === 'av' ? b.avito && b.avito.orderId === x.orderId : retSrc(x) === 'wb' ? b.wb && (b.wb.orderId === x.orderId || (!!x.rid && b.wb.rid === x.rid)) : isOzRet(x) ? b.ozon && b.ozon.postingId === x.orderId : b.market && b.market.orderId === x.orderId));
+const returnBuild = x => DB.builds.find(b => (retSrc(x) === 'av' ? b.avito && b.avito.orderId === x.orderId : retSrc(x) === 'wb' ? b.wb && (b.wb.orderId === x.orderId || (!!x.rid && b.wb.rid === x.rid)) : isOzRet(x) ? b.ozon && b.ozon.postingId === x.orderId : b.market && b.market.orderId === x.orderId));
 const retLink = (b, x) => ({ oz: b.ozon, wb: b.wb, av: b.avito }[retSrc(x)] || b.market) || {};
 /* возврат вернулся, по нему ещё не решили, что делать со сборкой */
 const retNeedsDecision = x => { const b = returnBuild(x); return !!b && retBack(x) && retLink(b, x).retDone !== x.id; };
@@ -3151,14 +3343,15 @@ function newSyncKey() {
   (window.crypto || {}).getRandomValues ? crypto.getRandomValues(a) : a.forEach((_, i) => { a[i] = Math.random() * 256; });
   return Array.from(a, b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
 }
-const SHEETS_UPDATE_STEPS = 'скопируйте код кнопкой «Код скрипта для таблицы», в Apps Script замените им старый и сохраните. Затем <b>Начать развертывание → Управление развертываниями</b>, нажмите карандаш, в поле «Версия» выберите <b>Новая версия</b> и нажмите «Развернуть». Адрес не изменится.';
+const SHEETS_UPDATE_STEPS = 'один раз скопируйте код кнопкой «Код скрипта для таблицы», в Apps Script замените им старый и сохраните. Затем <b>Начать развертывание → Управление развертываниями</b>, нажмите карандаш, в поле «Версия» выберите <b>Новая версия</b> и нажмите «Развернуть». Адрес не изменится. Дальше скрипт обновляется сам — кнопкой «Обновить скрипт таблицы».';
 /* готовая таблица-шаблон с кодом скрипта (Google Диск разработчика, доступ «по ссылке — читатель»): ссылка /copy
    сразу предлагает сделать копию в аккаунт покупателя вместе со скриптом. Пусто — только ручная вставка кода */
 const SHEETS_TEMPLATE = '1TBs0jLLHWH-cl7vPniqnmswUiUUJPO49DxoqcxJ_jVM';
-const sheetsCode = () => SHEETS_SCRIPT.replace('__KEY__', () => data.settings.apiKey.replace(/[^A-Za-z0-9_-]/g, '')); // функция: «$» в ключе не превратится в шаблон замены
+// в таблицу вставляется загрузчик: основной код он сам скачивает с сайта (см. «Обновления»)
+const sheetsCode = () => SHEETS_LOADER.replace('__KEY__', () => data.settings.apiKey.replace(/[^A-Za-z0-9_-]/g, '')); // функция: «$» в ключе не превратится в шаблон замены
 function openSheetsCode() {
   modal(`${modalHead('Код скрипта для таблицы')}
-    <div class="notice">Скопируйте весь код и вставьте его в Google Таблице: <b>Расширения → Apps Script</b> (всё, что там было, удалите). Ваш ключ синхронизации уже вписан в код.</div>
+    <div class="notice">Скопируйте весь код и вставьте его в Google Таблице: <b>Расширения → Apps Script</b> (всё, что там было, удалите). Ваш ключ синхронизации уже вписан в код. Это небольшой загрузчик: остальное он скачает сам при первой синхронизации, а новые версии — по кнопке «Обновить скрипт таблицы». В коде ключ ко всем данным: никому его не пересылайте.</div>
     <textarea class="code-box" readonly spellcheck="false">${esc(sheetsCode())}</textarea>
     <button class="cta full" data-action="sheets-copy">${ic('copy')} Скопировать код</button>`);
 }
@@ -3170,7 +3363,7 @@ async function undoCloudReplace() {
   const keep = data.settings;
   const next = migrate(saved.data);
   LOCAL_SETTINGS.forEach(k => { next.settings[k] = keep[k]; });
-  data = next; builderSel = {}; builderName = null;
+  DB = next; builderSel = {}; builderName = null;
   try { localStorage.removeItem(BEFORE_CLOUD_KEY); } catch (e) {}
   // данные в таблице сейчас новее — отправляем поверх них
   save(); syncState.rev = 0; syncState.paused = false; writeSyncState();
@@ -3230,6 +3423,7 @@ function applyBrand() {
   document.title = `${companyName()} — учёт сборок`;
   const t = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (t) t.setAttribute('content', homeName());
   applyHomeIcon();
+  shopNavRender();
 }
 
 /* ---------- Значок на экране «Домой» из логотипа ----------
@@ -3636,7 +3830,7 @@ function marketReturnChoose(id, doReturn) {
 function notifyCloudChanges(before, device) {
   const old = new Map(before.map(b => [b.id, b]));
   let market = 0;
-  data.builds.forEach(b => {
+  DB.builds.forEach(b => {
     const o = old.get(b.id), m = b.market;
     if (!m) return;
     const om = (o && o.market) || {};
@@ -3648,7 +3842,7 @@ function notifyCloudChanges(before, device) {
     if (m.askReturn && !om.askReturn) { market++; notify({ kind: 'market', title: `Заказ № ${m.orderId} ${m.status === 'RETURNED' ? 'вернули' : 'отменён'}`, text: data.settings.returnsSync && b.shipDate ? `Сборка «${b.name}» уже была отгружена — она вернётся к вам, и тогда приложение спросит, что с ней делать` : `Решите, вернуть ли детали сборки «${b.name}» на склад`, route: 'inbox', key: `mk-cancel-${m.orderId}`, ref: { order: m.orderId, build: b.id } }); }
     if (m.fin && m.fin.paidOn && !(om.fin && om.fin.paidOn)) { market++; notify({ kind: 'sale', title: 'Маркет перевёл деньги', text: `Заказ № ${m.orderId}: ${money(b.received)} (комиссии ${money(m.fin.commission)})`, route: 'builds', key: `mk-paid-${m.orderId}`, ref: { order: m.orderId, build: b.id } }); }
   });
-  data.builds.forEach(b => {
+  DB.builds.forEach(b => {
     const o = old.get(b.id), m = b.ozon;
     if (!m) return;
     const om = (o && o.ozon) || {};
@@ -3660,7 +3854,7 @@ function notifyCloudChanges(before, device) {
     if (m.askReturn && !om.askReturn) { market++; notify({ kind: 'ozon', title: `Отправление Ozon № ${m.postingId} отменено`, text: `Решите, вернуть ли детали сборки «${b.name}» на склад`, route: 'inbox', key: `oz-cancel-${m.postingId}`, ref: { posting: m.postingId, build: b.id } }); }
     if (m.fin && m.fin.paidOn && !(om.fin && om.fin.paidOn)) { market++; notify({ kind: 'sale', title: 'Ozon начислил деньги', text: `Отправление № ${m.postingId}: ${money(b.received)} (удержания ${money(m.fin.commission)})`, route: 'builds', key: `oz-paid-${m.postingId}`, ref: { posting: m.postingId, build: b.id } }); }
   });
-  data.builds.forEach(b => {
+  DB.builds.forEach(b => {
     const o = old.get(b.id), m = b.wb;
     if (!m) return;
     const om = (o && o.wb) || {};
@@ -3672,7 +3866,7 @@ function notifyCloudChanges(before, device) {
     if (m.askReturn && !om.askReturn) { market++; notify({ kind: 'wb', title: `Заказ Wildberries № ${m.orderId} отменён`, text: `Решите, вернуть ли детали сборки «${b.name}» на склад`, route: 'inbox', key: `wb-cancel-${m.orderId}`, ref: { wbOrder: m.orderId, build: b.id } }); }
     if (m.fin && m.fin.paidOn && !(om.fin && om.fin.paidOn)) { market++; notify({ kind: 'sale', title: 'Заказ попал в отчёт WB', text: `Заказ № ${m.orderId}: к перечислению ${money(b.received)} (удержания ${money(m.fin.commission)})`, route: 'builds', key: `wb-paid-${m.orderId}`, ref: { wbOrder: m.orderId, build: b.id } }); }
   });
-  data.builds.forEach(b => {
+  DB.builds.forEach(b => {
     const o = old.get(b.id), m = b.avito;
     if (!m) return;
     const om = (o && o.avito) || {};
@@ -3715,7 +3909,7 @@ function notifyStockAndLoans() {
   if (!first) data.stock.filter(x => nowLow.has(x.id) && !low.has(x.id)).forEach(x => notify({ kind: 'stock', title: 'Заканчивается на складе', text: `${x.name}: осталось ${x.qty} шт.`, route: 'warehouse', key: `low-${x.id}-${x.qty}`, ref: { stock: x.id } }));
   s.low = [...nowLow];
   // займы: срок через 3 дня, сегодня, просрочен
-  data.debts.filter(d => !d.closedAt && d.dueAt).forEach(d => {
+  DB.debts.filter(d => !d.closedAt && d.dueAt).forEach(d => {
     const info = debtDueInfo(d);
     const stage = info.overdue ? 'over' : info.left === 0 ? 'today' : info.left <= 3 ? 'soon' : '';
     if (stage) notify({ kind: 'loan', title: info.overdue ? `Просрочен займ «${d.name}»` : `Скоро срок по займу «${d.name}»`, text: `${info.text}. Осталось вернуть ${money(debtNow(d).owed)}`, route: 'finance', key: `loan-${d.id}-${d.dueAt}-${stage}`, ref: { debt: d.id } });
@@ -3972,11 +4166,12 @@ window.addEventListener('popstate', e => {
 
 /* ---------- Склад: выборки ---------- */
 const isLow = x => x.qty > 0 && isArrived(x) && x.qty <= lowLimit(x.cat);
-const lowStockItems = () => data.stock.filter(isLow);
-const stockCapital = () => sum(data.stock, x => x.qty * x.cost);
+// у магазина со своим товаром — только его полка и общие склады (availQty, placeQty — в «Склады и магазины»)
+const lowStockItems = () => data.stock.filter(x => isLow(x) && (!whScoped() || placeQty(x) > 0));
+const stockCapital = () => sum(data.stock, x => availQty(x) * x.cost);
 const findStock = id => data.stock.find(x => x.id === id);
-const findBuild = id => data.builds.find(x => x.id === id);
-const findDebt = id => data.debts.find(x => x.id === id);
+const findBuild = id => DB.builds.find(x => x.id === id);
+const findDebt = id => DB.debts.find(x => x.id === id);
 // категории — теперь разворачиваемые разделы склада, поэтому в фильтрах только состояние
 const stockFilters = () => ['Все', 'В наличии', ...(data.stock.some(x => x.needCost) ? ['Без цены'] : []), 'Мало', 'Ожидание', ...(buyinOn() || data.stock.some(x => x.used) ? ['Б/у'] : []), 'Брак', 'Архив'];
 const thumb = (icon, cls = '') => `<div class="stock-icon ${cls}">${ic(icon)}</div>`;
@@ -3994,7 +4189,8 @@ function filterStock() {
       if (f === 'Мало' && !isLow(x)) return false;
       if (f === 'Ожидание' && isArrived(x)) return false;
       if (f === 'Б/у' && !x.used) return false;
-      if (multiLoc() && findLoc(ui.whLoc) && !(locQty(x, ui.whLoc) > 0)) return false;
+      if (whPick() && !(locQty(x, whPick()) > 0)) return false;
+      if (!whPick() && whScoped() && x.qty > 0 && !(placeQty(x) > 0)) return false; // товар чужого магазина не показываем
     }
     return !q || (x.name + ' ' + x.cat + ' ' + (x.spec ? specShort(x.spec) : '')).toLowerCase().includes(q);
   }).sort((a, b) => allCatNames().indexOf(a.cat) - allCatNames().indexOf(b.cat) || a.name.localeCompare(b.name, 'ru'));
@@ -4616,7 +4812,7 @@ function demoData() {
 function loadDemo() {
   if (hasLocalData()) return toast('В приложении уже есть данные — демо можно открыть только в пустом');
   const d = demoData();
-  Object.assign(data, { stock: d.stock, builds: d.builds, clients: d.clients, debts: d.debts });
+  Object.assign(DB, { stock: d.stock, builds: d.builds, clients: d.clients, debts: d.debts });
   Object.assign(data.settings, { companyName: 'Демо-магазин', companyTag: 'пример учёта', platforms: migratePlatforms([{ name: 'Яндекс Маркет', tax: null, fee: 13 }, { name: 'Ozon', tax: null, fee: 14 }, { name: 'Wildberries', tax: null, fee: 16 }, { name: 'Авито', tax: 0, fee: 0 }, { name: 'Другое', tax: null, fee: 0 }]), defaultTax: 6 });
   onb = { done: true, demo: true }; onbSave();
   persist(); applyAppearance();
@@ -4627,7 +4823,7 @@ function loadDemo() {
 async function exitDemo() {
   if (!(await confirmBox('Удалить демо-данные и настроить приложение под себя? Всё, что вы меняли в демо, тоже удалится.', 'Начать работу', false))) return;
   const keep = {}; ['theme', 'bgStyle', 'accent', 'blur', 'banners', 'dateFormat'].forEach(k => { keep[k] = data.settings[k]; });
-  data = migrate({ settings: keep });
+  DB = migrate({ settings: keep });
   notifState.list = []; notifState.seen = {}; saveNotifs();
   persist(); applyAppearance();
   onb = { done: false, step: 1 }; onbSave();
@@ -4996,7 +5192,7 @@ function dashboard() {
   const revenue = sum(sold, b => b.sale);
   const net = sum(sold, profit);
   const tax = sum(sold, bTax);
-  const units = sum(data.stock, x => x.qty);
+  const units = sum(data.stock, availQty);
   const series = monthSeries(6);
   const cur = series[series.length - 1].profit;
   const maxAbs = Math.max(1, ...series.map(m => Math.abs(m.profit)));
@@ -5303,16 +5499,17 @@ function whkRowHtml(x) {
   // состояние видно сразу, без наведения: брак, архив, ждём поставку, нет цены закупки
   const tag = bad ? `<em class="whl-tag bad">брак ${bad}</em>` : x.qty === 0 ? '<em class="whl-tag">архив</em>' : !isArrived(x) ? '<em class="whl-tag">ждём</em>' : x.needCost ? '<em class="whl-tag">без цены</em>' : '';
   return `<div class="whl-it${isLow(x) ? ' low' : ''}${x.qty === 0 ? ' arch' : ''}" role="button" tabindex="0" data-action="stock-open" data-id="${x.id}" title="${esc(x.name)}">
-    <span class="whl-n"><b>${esc(x.name)}</b><small>${money(x.cost)} · ${q} шт.${note}</small></span>${tag}
+    <span class="whl-n"><b>${esc(x.name)}</b><small>${money(x.cost)} · ${q} шт.${whPlaces().length > 1 && !whPick() ? esc(whPlaces().filter(l => locQty(x, l.id) > 0).map(l => ` · ${l.name}: ${locQty(x, l.id)}`).join('')) : ''}${note}</small></span>${tag}${whLocTag(x)}
     <span class="whl-bar"><i style="width:${Math.max(6, Math.min(100, q * 11))}%"></i></span>
     <em class="whd-q${isLow(x) ? ' low' : ''}${x.qty === 0 ? ' zero' : ''}">${q}</em><span class="whl-ra">${btns}</span></div>`;
 }
 function whkPanelHtml(g) {
   const units = sum(g.list, shownQty), total = sum(g.list, x => shownQty(x) * x.cost), low = g.list.filter(isLow).length;
-  const cols = window.innerWidth <= 1200 ? 2 : 3, per = Math.ceil(g.list.length / cols);
+  // с метками точек строкам нужно больше места: три колонки — только на очень широком экране
+  const cols = window.innerWidth <= (whPlaces().length > 1 && !whPick() ? 1560 : 1200) ? 2 : 3, per = Math.ceil(g.list.length / cols);
   return `<header class="whk-head"><b>${esc(g.c)}</b><span>${plural(g.list.length, ['позиция', 'позиции', 'позиций'])} · ${units} шт. · ${money(total)}${low ? ` · <em>мало ${low}</em>` : ''}</span>
       <button class="add-btn secondary" data-action="stock-add" data-cat="${esc(g.c)}">${ic('plus')} Приход в «${esc(g.c)}»</button></header>
-    <div class="whk-cols">${Array.from({ length: cols }, (_, k) => `<div class="whl-list">${g.list.slice(k * per, (k + 1) * per).map(whkRowHtml).join('')}</div>`).join('')}</div>`;
+    <div class="whk-cols" style="grid-template-columns:repeat(${cols}, minmax(0, 1fr))">${Array.from({ length: cols }, (_, k) => `<div class="whl-list">${g.list.slice(k * per, (k + 1) * per).map(whkRowHtml).join('')}</div>`).join('')}</div>`;
 }
 function whkHtml(xs) {
   if (!xs.length) return whBoardHtml(xs); // пустое состояние то же, что раньше
@@ -5437,11 +5634,10 @@ function whkLens(list) {
 }window.addEventListener('resize', () => { if (route === 'warehouse' && deskMode()) { whkMount(); bikMount(); } if (route === 'builder' && deskMode()) bdMount(); });
 function invRefresh() { const inv = $('inventory'); if (!inv) return; inv.innerHTML = invHtml(filterStock()); if (pcLook()) whkMount(); }
 function whDeskHtml() {
-  const active = data.stock.filter(x => x.qty > 0);
-  const units = sum(active, x => x.qty);
-  const loc = multiLoc() && findLoc(ui.whLoc);
-  const sub = loc ? `${plural(data.stock.filter(x => locQty(x, ui.whLoc) > 0).length, ['позиция', 'позиции', 'позиций'])} на точке · ${money(locCapital(ui.whLoc))}`
-    : `${plural(active.length, ['позиция', 'позиции', 'позиций'])} · ${units} шт. · ${money(stockCapital())}`;
+  // итог над складом — по тому, что сейчас видно: все точки, одна точка или точки открытого магазина
+  const active = data.stock.filter(x => shownQty(x) > 0);
+  const units = sum(active, shownQty);
+  const sub = `${plural(active.length, ['позиция', 'позиции', 'позиций'])}${whPick() ? ` на «${esc(locName(whPick()))}»` : ''} · ${units} шт. · ${money(sum(active, x => shownQty(x) * x.cost))}`;
   const act = (a, icon, t, d, k, pr) => `<button class="whd-act${pr ? ' pr' : ''}" data-action="${a}" aria-keyshortcuts="${k}"><span class="whd-ico">${ic(icon)}</span><span class="whd-at"><b>${t}</b><small>${d}</small></span><kbd>${k}</kbd></button>`;
   const chips = stockFilters().map(f => { const n = f === 'Все' ? 0 : whFilterCount(f); return `<button class="filter ${ui.stockFilter === f ? 'active' : ''}" data-action="stock-filter" data-value="${esc(f)}">${esc(WH_FILTER_LABEL[f] || f)}${n ? ` <span class="fc">${n}</span>` : ''}</button>`; }).join('');
   return `<div class="whd-head"><h1>Склад</h1><span class="whd-sub">${sub}</span>
@@ -6784,8 +6980,8 @@ async function deleteStock(id) {
 
 /* ---------- Экран: Конструктор сборки ---------- */
 const nextBuildNumber = () => {
-  const nums = data.builds.map(b => { const m = b.name.match(/#(\d+)\s*$/); return m ? +m[1] : 0; });
-  return Math.max(data.builds.length, ...nums) + 1;
+  const nums = DB.builds.map(b => { const m = b.name.match(/#(\d+)\s*$/); return m ? +m[1] : 0; });
+  return Math.max(DB.builds.length, ...nums) + 1;
 };
 function defaultBuildName() {
   const d = new Date();
@@ -6832,7 +7028,8 @@ function refreshBuilderSections() {
 const NO_M2_SOCKETS = ['LGA775', 'LGA1156', 'LGA1155', 'LGA1366 (X58)', 'LGA2011 (X79)', 'AM3', 'AM3+', 'FM1', 'FM2', 'AM1'];
 const BD_KINDS = [[isCpuCat, 'Процессор'], [isMbCat, 'Материнская плата'], [isGpuCat, 'Видеокарта'], [isRamCat, 'Память'], [isDriveCat, 'Накопитель'], [isPsuCat, 'Блок питания'], [isCaseCat, 'Корпус']];
 const bdEntries = () => Object.keys(builderSel).filter(id => builderSel[id] > 0).map(id => ({ p: findStock(+id), n: builderSel[id] })).filter(e => e.p);
-const bdAvail = () => data.stock.filter(x => x.qty > 0 && isArrived(x));
+const availQty = x => (whScoped() ? placeQty(x) : x.qty); // сколько можно взять в сборку: у магазина со своим товаром — с его полки и складов
+const bdAvail = () => data.stock.filter(x => x.qty > 0 && isArrived(x) && (!whScoped() || placeQty(x) > 0)); // у магазина со своим товаром — только его полка и склады
 const bdSingle = c => { const k = cats().find(x => x.name === c); return !!(k && k.single); };
 // части компьютера: семь основных по порядку сборки, затем остальные категории, где есть что выбрать
 function bdSlots() {
@@ -6973,7 +7170,7 @@ function bdListHtml() {
       <span class="bd-n"><b>${esc(x.name)}</b><small>${esc(sp.slice(0, 2).join(' · ') || x.cat)}${x.used ? ' · б/у' : ''}</small></span>
       <span class="bd-fit ${f[0]}">${f[1] ? `<i>${icon(f[0])}</i>${esc(f[1])}` : ''}</span>
       <span class="bd-q">${x.qty} шт.</span><span class="bd-pr">${money(x.cost)}</span>
-      ${single ? `<span class="bd-go">${n ? ic('check') + ' Выбрано' : 'Выбрать'}</span>` : `<span class="bd-step"><button type="button" data-action="bd-dec" data-id="${x.id}" aria-label="Меньше" ${n ? '' : 'disabled'}>${ic('minus')}</button><b>${n}</b><button type="button" data-action="bd-inc" data-id="${x.id}" aria-label="Больше" ${n < x.qty ? '' : 'disabled'}>${ic('plus')}</button></span>`}
+      ${single ? `<span class="bd-go">${n ? ic('check') + ' Выбрано' : 'Выбрать'}</span>` : `<span class="bd-step"><button type="button" data-action="bd-dec" data-id="${x.id}" aria-label="Меньше" ${n ? '' : 'disabled'}>${ic('minus')}</button><b>${n}</b><button type="button" data-action="bd-inc" data-id="${x.id}" aria-label="Больше" ${n < availQty(x) ? '' : 'disabled'}>${ic('plus')}</button></span>`}
       <span class="bd-x"><span>${esc([...sp.slice(2), x.used ? 'б/у' : '', x.purchaseAt ? 'куплено ' + fmtDay(x.purchaseAt) : '', `${x.qty} из ${x.batchQty} шт.`].filter(Boolean).join(' · '))}</span><button type="button" class="bd-open" data-action="stock-open" data-id="${x.id}">Карточка детали</button></span>
     </div>`; }).join('') + (hidden ? `<button class="bd-more" data-action="bd-all" data-value="1">Не подходят к выбранному: ${hidden} — показать</button>` : ui.bdAll && xs.some(r => r.f[0] === 'bad') ? '<button class="bd-more" data-action="bd-all" data-value="0">Скрыть неподходящие</button>' : '');
 }
@@ -7098,7 +7295,7 @@ function bdPick(id, d) {
     else { if (single) Object.keys(builderSel).forEach(k => { const p = findStock(+k); if (p && p.cat === x.cat) delete builderSel[k]; }); builderSel[id] = 1; }
   } else {
     const v = Math.max(0, Math.min(x.qty, n + d));
-    if (d > 0 && n >= x.qty) return toast(`На складе только ${x.qty} шт.`);
+    if (d > 0 && n >= availQty(x)) return toast(`На складе только ${availQty(x)} шт.`);
     if (v) builderSel[id] = v; else delete builderSel[id];
   }
   // выбрали первую деталь обязательной части — сразу открываем следующую незаполненную
@@ -9339,19 +9536,25 @@ const rateText = d => `${NF2.format(d.rate)}% в ${d.period === 'день' ? 'д
 const debtBadge = d => ({ 'Закрыт': 'status-sold', 'Просрочен': 'status-cancel', 'Открыт': 'status-sale' }[debtStatus(d)]);
 
 /* ---------- Экран: Финансы ---------- */
-const accById = id => data.accounts.find(a => a.id === id);
+const accById = id => DB.accounts.find(a => a.id === id);
 const catById = id => data.settings.opCats.find(c => c.id === id) || { id, name: 'Без статьи', kind: 'out', group: 'other' };
-const defAcc = key => { const id = data.settings.moneyAcc[key]; return accById(id) ? id : (data.accounts.find(a => !a.archived) || {}).id || ''; };
+// счёт по умолчанию: из настроек, если он есть среди счетов открытого магазина, иначе первый счёт магазина
+// то же для любого магазина (для автоопераций: у каждой продажи — счёт её магазина)
+function defAccFor(key, shop) {
+  const list = multiShop() && !DB.settings.shopShare.money ? DB.accounts.filter(a => recShopIn(DB, 'accounts', a) === shop) : DB.accounts, id = DB.settings.moneyAcc[key];
+  return list.some(a => a.id === id) ? id : (list.find(a => !a.archived) || {}).id || '';
+}
+const defAcc = key => { const id = data.settings.moneyAcc[key]; return data.accounts.some(a => a.id === id) ? id : (data.accounts.find(a => !a.archived) || {}).id || ''; };
 
 /* регулярные платежи: за каждый месяц, где день платежа уже наступил, создаётся обычная операция (один раз) */
 function runRecurring() {
   const now = nowInput(), cur = now.slice(0, 7);
   let added = 0;
-  data.recurring.filter(r => !r.off && r.amount > 0).forEach(r => {
+  DB.recurring.filter(r => !r.off && r.amount > 0).forEach(r => {
     for (let m = r.from; m <= cur; m = nextMonth(m)) {
       const at = `${m}-${String(r.day).padStart(2, '0')}T10:00`;
       if (at > now || r.done.includes(m)) continue;
-      data.ops.push(migrateOp({ id: `rec-${r.id}-${m}`, at, type: r.type, amount: r.amount, acc: r.acc || defAcc('main'), cat: r.cat, party: '', note: r.name, rec: r.id }));
+      DB.ops.push(migrateOp({ id: `rec-${r.id}-${m}`, at, type: r.type, amount: r.amount, acc: r.acc || defAcc('main'), cat: r.cat, party: '', note: r.name, rec: r.id }));
       r.done.push(m); added++;
     }
   });
@@ -9362,7 +9565,9 @@ const nextMonth = m => { const [y, mm] = m.split('-').map(Number); return mm ===
 /* автооперации из склада, продаж и займов (не хранятся — собираются заново) */
 function moneyAutoOps() {
   const ops = [];
-  const pAcc = defAcc('purchases'), sAcc = defAcc('sales'), lAcc = defAcc('loans');
+  // счёт по умолчанию — свой у каждого магазина (если деньги у магазинов свои); закупки склада без счёта — основного магазина
+  const dm = {}, dfa = (key, k, x) => { const sh = x ? recShopIn(DB, k, x) : mainStore().id, id = key + '|' + sh; return id in dm ? dm[id] : (dm[id] = defAccFor(key, sh)); };
+  const pAcc = dfa('purchases'), lAcc = defAcc('loans');
   const pick = (own, def) => (own === 'none' || own === 'later' ? '' : accById(own) ? own : def); // '' — не учитывать в деньгах; 'later' — счёт укажут позже
   data.stock.forEach(x => {
     const at = x.purchaseAt || x.receivedAt, amount = round2(x.baseCost + x.delivery), acc = pick(x.payAcc, pAcc);
@@ -9372,7 +9577,7 @@ function moneyAutoOps() {
   });
   data.builds.forEach(b => {
     // деньги за продажу — только реально полученные (у заказов Маркета — после перевода, а не по оценке)
-    const acc = pick(b.payAcc, sAcc);
+    const sAcc = dfa('sales', 'builds', b), acc = pick(b.payAcc, sAcc);
     // возврат, оформленный вручную: остаётся только то, что не вернули (площадка забирает всё поступление)
     [b.ret, ...(b.retLog || [])].forEach((r, i) => {
       const kept = r ? round2(r.received - (isMarketplace(r.platform) ? (r.refund > 0 ? r.received : 0) : Math.min(r.refund, r.received))) : 0, a = r && pick(r.acc, sAcc);
@@ -9383,16 +9588,16 @@ function moneyAutoOps() {
   });
   // скупка б/у: выплата клиенту (при trade-in — зачёт в покупку, деньги за продажу приходят полной суммой)
   data.buyins.forEach(t => {
-    const acc = pick(t.payAcc, pAcc), amount = buyinTotal(t);
+    const acc = pick(t.payAcc, dfa('purchases', 'buyins', t)), amount = buyinTotal(t);
     if ((t.status === 'stocked' || t.status === 'whole') && amount > 0 && acc) ops.push({ id: 'v-bi-' + t.id, auto: 'buyin', src: t.id, at: t.doneAt || t.at, type: 'out', amount, acc, cat: 'purchase', party: findClient(t.clientId) ? findClient(t.clientId).name : '', note: `${t.method === 'tradein' ? 'Trade-in' : 'Скупка'} № ${t.no} · ${t.title}` });
   });
   // платный ремонт: деньги от клиента при выдаче
   data.service.forEach(t => {
-    const acc = pick(t.payAcc, sAcc);
+    const acc = pick(t.payAcc, dfa('sales', 'service', t));
     if (t.stage === 'issued' && t.paid && t.price > 0 && acc) ops.push({ id: 'v-sv-' + t.id, auto: 'service', src: t.id, at: t.doneAt || t.at, type: 'in', amount: t.price, acc, cat: 'sale', party: 'Сервис', note: `Ремонт № ${t.no}${t.device ? ' · ' + t.device : ''}` });
   });
   data.debts.forEach(d => {
-    const dAcc = pick(d.acc, lAcc);
+    const dAcc = pick(d.acc, dfa('loans', 'debts', d));
     if (dAcc) ops.push({ id: 'v-ln-' + d.id, auto: 'debt', src: d.id, at: d.startAt, type: 'in', amount: d.amount, acc: dAcc, cat: 'loan_in', party: d.name, note: d.kind });
     d.payments.forEach(p => {
       const acc = pick(p.acc, dAcc || lAcc);
@@ -9403,6 +9608,8 @@ function moneyAutoOps() {
       if (interest > 0) ops.push({ id: 'v-li-' + p.id, auto: 'debt', src: d.id, at: p.at, type: 'out', amount: interest, acc, cat: 'interest', party: d.name, note: 'проценты' });
     });
   });
+  // у магазинов свои деньги: закупки склада и прочее — только по счетам открытого магазина
+  if (shopScoped('accounts')) { const mine = new Set(data.accounts.map(a => a.id)); return ops.filter(o => mine.has(o.acc)); }
   return ops;
 }
 /* выбор счёта в формах склада, продажи и займа; 'none' — операция не попадает в деньги, 'later' — счёт укажут позже в «Финансах» */
@@ -10409,6 +10616,7 @@ const INT_KEYS = new Set(['lowStock', 'autoLock', 'warrantyMonths']);
 const SETTING_RULES = {
   apiUrl: v => (v === '' || GAS_URL.test(v) ? null : 'Нужен адрес веб-приложения вида https://script.google.com/macros/s/…/exec'),
   apiKey: v => (v === '' || /^[A-Za-z0-9_-]{8,64}$/.test(v) ? null : 'Ключ — от 8 до 64 латинских букв и цифр'),
+  appUrl: v => (v === '' || /^https:\/\/[^\s"<>]+$/.test(v) ? null : 'Адрес сайта должен начинаться с https://'),
   defaultTax: v => (v >= 0 && v <= 100 ? null : 'Налог — число от 0 до 100'),
   lowStock: v => (v >= 0 && Number.isFinite(v) ? null : 'Порог склада — число от 0'),
   buildNameTemplate: v => (v && v.length <= 60 ? null : 'Шаблон не может быть пустым'),
@@ -10438,16 +10646,116 @@ function setSetting(key, raw) {
   if (['theme', 'bgStyle', 'accent', 'blur', 'companyName', 'companyTag', 'homeName', 'homeIcon'].includes(key)) applyAppearance();
   if (key === 'homeIcon') render();
   if (key === 'companyName' || key === 'companyTag') { const p = $('brandPreview'); if (p) p.innerHTML = brandPreviewHtml(); }
-  if (key === 'apiUrl' || key === 'apiKey') { clearTimeout(syncTimer); cloudChanged(); }
+  if (key === 'apiUrl' || key === 'apiKey') {
+    if (key === 'apiKey') try { localStorage.removeItem(KEY_NEXT_KEY); } catch (e) {} // ключ вписали руками — прежнюю смену забываем
+    pairState = {};
+    clearTimeout(syncTimer); cloudChanged();
+  }
   else if (key === 'autoSync') { updateSyncStatus(); if (v) scheduleSync(); }
   else if (['returnsSync', 'ozReturnsSync', 'wbReturnsSync', 'avReturnsSync'].includes(key)) {
     render();
     if (v) returnsFetch(true);
     else { const of = src => ({ list: returnsState.list.filter(x => retSrc(x) === src) }); setReturns(Object.assign(of('ym'), { on: returnsState.on }), Object.assign(of('oz'), { on: returnsState.ozOn }), Object.assign(of('wb'), { on: returnsState.wbOn }), Object.assign(of('av'), { on: returnsState.avOn })); }
   }
-  else if (key === 'warrantyMode' || key === 'taxOn' || key === 'buyinOn' || key === 'checklistOn') render();
+  else if (key === 'warrantyMode' || key === 'taxOn' || key === 'buyinOn' || key === 'checklistOn' || key === 'appUrl') render();
   return true;
 }
+
+/* ---------- правило про таблицу: видно там, где её подключают (см. «Проверка безопасности», С4 и Н8) ---------- */
+const sheetRuleHtml = () => `<div class="sy-rule">${ic('lock')}<p><b>Таблицу никому не открывайте, даже на просмотр.</b> В ней все ваши данные и ключи площадок. Сотрудникам давайте только приложение сотрудника. QR-код и ключ не фотографируйте и не пересылайте.</p></div>`;
+
+/* ---------- подключение телефона и планшета ----------
+   Телефону нужны те же адрес таблицы и ключ. Чтобы не переписывать их руками, компьютер показывает QR-код:
+   камера телефона открывает приложение по ссылке, а данные для подключения лежат в ней после «#» — эта часть
+   ссылки не уходит на сервер сайта, её читает только само приложение.
+   Код одноразовый (oc2): сам ключ в QR не попадает, телефон меняет код на ключ у скрипта таблицы (pair-take);
+   код живёт 10 минут и срабатывает один раз. Прежний вид oc1, с ключом внутри, больше не показываем. */
+const PAIR_TAG = 'oc2';
+let pairState = {}, pairTimer = 0; // {code, exp, busy, err} — только в памяти
+const pairLive = () => !!pairState.code && pairState.exp > Date.now();
+// обычный адрес таблицы — только его середина, чтобы QR был мельче
+function pairAddr() {
+  const u = apiUrl(), m = u.match(/^https:\/\/script\.google\.com\/macros\/s\/([\w-]+)\/exec$/);
+  return GAS_URL.test(u) ? (m ? m[1] : encodeURIComponent(u)) : '';
+}
+// где открывается приложение в интернете: сам этот адрес, если он https, иначе — тот, что указан в настройках
+function appBase() {
+  if (location.protocol === 'https:') return new URL('./', location.href).href;
+  const u = data.settings.appUrl;
+  if (!u) return '';
+  return u.replace(/(index|mobile|worker)\.html.*$/, '').replace(/[?#].*$/, '').replace(/\/?$/, '/');
+}
+const pairLink = () => { const b = appBase(), u = pairAddr(); return b && u && pairLive() ? `${b}mobile.html#pair=${[PAIR_TAG, pairState.code, u].join(',')}` : ''; };
+function pairCardHtml(bare) {
+  if (OC_MOBILE || yaMode()) return '';
+  const inner = pairInnerHtml();
+  return bare ? inner : `<section class="sy-card" id="pairCard">
+    <div class="sy-head"><span class="sy-ic dev">${ic('phone')}</span><div><b>Телефон и планшет</b><small>Подключите приложение для телефона к этой же таблице — данные будут общими</small></div></div>${inner}</section>`;
+}
+function pairInnerHtml() {
+  const s = data.settings, local = location.protocol !== 'https:', base = appBase();
+  const field = `<div class="field"><label for="appUrl">Адрес приложения в интернете</label><input id="appUrl" type="url" value="${esc(s.appUrl)}" placeholder="https://ваш-сайт/" autocomplete="off" autocapitalize="off" spellcheck="false" data-setting="appUrl" data-type="text">
+    <small class="hint">Компьютер открыт по адресу, который есть только на нём, — телефону нужен адрес сайта, где выложено приложение.</small></div>`;
+  const box = html => `<div class="pair-box" id="pairBox">${html}</div>`;
+  const qr = label => `<div class="pair-qr">${typeof qrSvg === 'function' ? qrSvg(pairLink(), label) : ''}</div>`;
+  const step = (b, small) => `<li><div class="inst-txt"><b>${b}</b><small>${small}</small></div></li>`;
+  if (!googleReady()) return box('<div class="notice">Сначала подключите Google Таблицу. Телефон подключается к ней же.</div>');
+  if (!base) return box(field);
+  const tail = local ? field : '';
+  if (syncState.scriptV && syncState.scriptV < KEY_SCRIPT) return box(`<p class="pair-lead">Чтобы подключить телефон, сначала обновите скрипт таблицы: новый выдаёт одноразовый код вместо ключа.</p>
+    <button class="cta" data-action="pair-new" ${updBusy ? 'disabled' : ''}>${updBusy ? 'Обновляю скрипт…' : 'Обновить скрипт'}</button>${tail}`);
+  if (pairLive()) {
+    pairTick();
+    return box(`<div class="pair">${qr('Одноразовый QR-код для подключения телефона')}
+      <div class="pair-side"><ol class="inst-steps sy-steps">
+        ${step('Наведите на код камеру телефона', 'Откройте появившуюся ссылку и нажмите «Подключить»')}
+        ${step('Если приложение стоит значком на экране «Домой»', 'На открывшейся странице нажмите «Скопировать код для значка». Затем откройте приложение со значка и вставьте код: «Настройки» → «Синхронизация» → «Подключить к компьютеру»')}
+      </ol>
+      <div class="pair-foot"><span>Код подойдёт один раз. Осталось <b id="pairLeft">${pairLeftText()}</b></span><button class="secondary" data-action="pair-new">Новый код</button></div></div>
+    </div>${tail}`);
+  }
+  const over = !!pairState.code; // код был, но время вышло
+  return box(`<p class="pair-lead">${over ? 'Время кода вышло, он больше не действует.' : 'Телефон подключается по одноразовому коду. Он действует 10 минут, и ключ таблицы в нём не виден.'}</p>
+    ${pairState.err ? `<p class="pair-err" role="alert">${esc(pairState.err)}</p>` : ''}
+    <button class="cta" data-action="pair-new" ${pairState.busy ? 'disabled' : ''}>${pairState.busy ? 'Создаю код…' : over ? 'Показать новый QR-код' : 'Показать QR-код'}</button>${tail}`);
+}
+const pairLeftText = () => { const n = Math.max(0, Math.ceil((pairState.exp - Date.now()) / 1000)); return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`; };
+function pairTick() {
+  if (pairTimer) return;
+  pairTimer = setInterval(() => {
+    const el = $('pairLeft');
+    if (pairLive()) { if (el) el.textContent = pairLeftText(); return; }
+    clearInterval(pairTimer); pairTimer = 0;
+    if (el) pairPaint();
+  }, 1000);
+}
+/* перерисовать только этот блок, чтобы страница настроек не прыгала */
+function pairPaint() {
+  const el = $('pairBox'); if (!el) return;
+  const had = el.contains(document.activeElement);
+  el.outerHTML = pairInnerHtml();
+  if ($('stDc')) stTidy();
+  const b = had && $('pairBox').querySelector('[data-action="pair-new"]:not(:disabled)');
+  if (b) b.focus({ preventScroll: true });
+}
+async function pairNewCode() {
+  if (pairState.busy || !googleReady()) return;
+  const oldScript = 'Одноразовый код умеет выдавать только новый скрипт таблицы.';
+  if (syncState.scriptV && syncState.scriptV < KEY_SCRIPT) return askScriptUpdate(oldScript);
+  pairState = { busy: true }; pairPaint();
+  const t0 = Date.now(); // время считаем с запроса: на телефоне код не должен протухнуть раньше, чем на экране
+  let next;
+  try {
+    const r = await callCloud({ action: 'pair-new' });
+    if (r.ok && /^[A-HJ-NP-Z2-9]{16}$/.test(r.code || '')) next = { code: r.code, exp: t0 + Math.min(600, num(r.sec, 600)) * 1000 };
+    else if ((syncState.scriptV || 1) < KEY_SCRIPT) { next = {}; setTimeout(() => askScriptUpdate(oldScript), 0); }
+    else next = { err: 'Не получилось создать код: ' + (r.error || 'ошибка скрипта') };
+  } catch (e) { next = { err: 'Не получилось создать код: ' + ((e && e.message) || 'ошибка') }; }
+  pairState = next;
+  writeSyncState();
+  pairPaint();
+}
+
 
 function brandPreviewHtml() {
   return `${brandMark(true)}<div><b>${esc(companyName())}</b>${data.settings.companyTag ? `<small>${esc(data.settings.companyTag)}</small>` : ''}</div>`;
@@ -10553,7 +10861,10 @@ function settings() {
       ${yaMode() ? `<div><span>Аккаунт Яндекса</span><b>${yaReady() ? esc(data.settings.yaLogin || 'вход выполнен') : '—'}</b></div>` : `<div><span>Код скрипта</span><b class="${ready && scriptOld ? 'down' : ''}">${!ready ? '—' : scriptOld ? 'нужно обновить' : 'актуальный'}</b></div>`}
     </div>
     <div class="notice" id="syncStatus">${esc(syncStatusText())}</div>
-    ${ready && syncState.lastSyncAt && scriptOld ? `<div class="notice warning"><b>Обновите код скрипта в таблице</b> — в новой версии пункты чек-листа сами записываются в работы при отгрузке, появился чек-лист с фото и сотрудник может исправить свою приёмку, сборку или отгрузку за сегодня. Как: ${SHEETS_UPDATE_STEPS}</div>` : ''}
+    ${ready && syncState.lastSyncAt && scriptOld ? ((syncState.scriptLv || 0) >= 1
+      ? `<div class="notice warning"><b>Вышла новая версия скрипта таблицы</b> — версия ${esc(String(syncState.scriptV || 1))}, нужна ${SHEETS_SCRIPT_VERSION}. Нажмите «Обновить скрипт таблицы»: он скачается сам, адрес таблицы не изменится.</div>
+        <button class="secondary full" data-action="script-update" ${updBusy ? 'disabled' : ''}>${ic('refresh')} ${updBusy ? 'Обновляю…' : 'Обновить скрипт таблицы'}</button>`
+      : `<div class="notice warning"><b>Скрипт таблицы нужно один раз обновить вручную</b> — после этого новые версии будут ставиться кнопкой, без копирования кода. Как: ${SHEETS_UPDATE_STEPS}</div>`) : ''}
     <button class="cta full" data-action="sync-now">${ic('refresh')} Синхронизировать сейчас</button>
     ${hasBefore ? '<button class="secondary full" data-action="cloud-undo">Вернуть данные, заменённые при синхронизации</button>' : ''}
 
@@ -10575,11 +10886,12 @@ function settings() {
       <div class="notice">Данные хранятся на вашем Диске, разработчик их не видит. Ozon и Wildberries подключаются в разделе «Интеграции». Яндекс Маркет, Авито, онлайн-касса и приложение сотрудника работают только через Google Таблицу.</div>
     </section>` : `<section class="sy-card">
       <div class="sy-head"><span class="sy-ic gs">${ic('database')}</span><div><b>Google Таблица</b><small>Облако для всех ваших устройств и удобные листы со сводкой</small></div>${pill(tState)}</div>
+      ${sheetRuleHtml()}
       ${SHEETS_TEMPLATE && !ui.sheetsManual ? `<ol class="inst-steps sy-steps">
         ${step(ready, 'Скопируйте таблицу-шаблон', 'Кнопка ниже откроет готовую таблицу — нажмите <b>«Создать копию»</b>. Код в ней уже есть, копия появится на вашем Google Диске')}
         ${step(ready, 'Опубликуйте её скрипт', 'В копии: <b>Расширения → Apps Script → Начать развертывание → Новое развертывание</b>, тип «Веб-приложение», доступ «Все» → «Развернуть». Google попросит разрешение: <b>«Дополнительные настройки» → «Перейти на страницу…»</b> → «Разрешить» — это ваш собственный скрипт')}
         ${step(ready, 'Вставьте адрес сюда', 'Скопируйте URL веб-приложения в поле ниже. Ключ таблица запомнит сама при первой синхронизации')}
-        ${step(ready && !!syncState.lastSyncAt, 'Подключите остальные устройства', 'Тот же адрес и тот же ключ на телефоне, iPad и компьютере')}
+        ${step(ready && !!syncState.lastSyncAt, 'Подключите остальные устройства', 'Телефон и планшет — по QR-коду из блока «Телефон и планшет», второй компьютер — вписав те же адрес и ключ')}
       </ol>
       <button class="cta full" data-action="sheets-template">${ic('copy')} Скопировать таблицу-шаблон</button>
       <button type="button" class="link full" data-action="sheets-manual">Создать таблицу вручную и вставить код</button>` : `<ol class="inst-steps sy-steps">
@@ -10587,15 +10899,16 @@ function settings() {
         ${step(ready, 'Вставьте код скрипта', 'В таблице: <b>Расширения → Apps Script</b>, удалите всё, вставьте код (кнопка ниже — ваш ключ в нём уже есть) и сохраните')}
         ${step(ready, 'Разверните как веб-приложение', '<b>Начать развертывание → Новое развертывание</b>, тип «Веб-приложение», запуск от имени «Я», доступ «Все»')}
         ${step(ready, 'Вставьте адрес сюда', 'Скопируйте URL веб-приложения в поле ниже')}
-        ${step(ready && !!syncState.lastSyncAt, 'Подключите остальные устройства', 'Тот же адрес и тот же ключ на телефоне, iPad и компьютере')}
+        ${step(ready && !!syncState.lastSyncAt, 'Подключите остальные устройства', 'Телефон и планшет — по QR-коду из блока «Телефон и планшет», второй компьютер — вписав те же адрес и ключ')}
       </ol>
       <button class="secondary full" data-action="sheets-code">${ic('copy')} Код скрипта для таблицы</button>
       ${SHEETS_TEMPLATE ? '<button type="button" class="link full" data-action="sheets-manual">Скопировать готовую таблицу-шаблон</button>' : ''}`}
       ${row('apiUrl', 'Адрес веб-приложения', `<input id="apiUrl" type="url" value="${esc(s.apiUrl)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off" spellcheck="false" data-setting="apiUrl" data-type="text">`)}
-      ${row('apiKey', 'Ключ синхронизации', `<input id="apiKey" class="mono" value="${esc(s.apiKey)}" autocomplete="off" autocapitalize="off" spellcheck="false" data-setting="apiKey" data-type="text">`, 'Одинаковый в коде скрипта и на всех ваших устройствах. Никому его не показывайте.')}
+      ${row('apiKey', 'Ключ синхронизации', `<div class="key-row"><input id="apiKey" class="mono" value="${esc(s.apiKey)}" autocomplete="off" autocapitalize="off" spellcheck="false" data-setting="apiKey" data-type="text">${ready ? `<button type="button" class="secondary" id="keyRotate" data-action="key-rotate" ${keyBusy ? 'disabled' : ''}>${keyBusy ? 'Меняю…' : 'Сменить ключ'}</button>` : ''}</div>`, 'Открывает всю таблицу, поэтому никому его не показывайте. Если ключ мог увидеть кто-то чужой, смените его.')}
       ${toggle('autoSync', 'Синхронизировать автоматически', 'Отправка через пару секунд после изменения, проверка новых данных при открытии приложения.')}
       <div class="notice">Изменения вносите в приложении — правки в самой таблице перезапишутся при следующей синхронизации. Как обновить код скрипта: ${SHEETS_UPDATE_STEPS}</div>
     </section>`}
+    ${pairCardHtml()}
     ${devicesHtml()}
 `;
 
@@ -10747,7 +11060,7 @@ function settings() {
       <div class="int-body"><div class="int-inner">${html}</div></div></section>`).join('')}`;
 
   let bytes = 0;
-  try { bytes = new Blob([JSON.stringify(data)]).size; } catch (e) {}
+  try { bytes = new Blob([JSON.stringify(DB)]).size; } catch (e) {}
   const dataBody = `
     <div class="notice">Занято на устройстве: <b>${bytes > 1048576 ? (bytes / 1048576).toFixed(1) + ' МБ' : Math.round(bytes / 1024) + ' КБ'}</b> из ~5 МБ. ${cloudReady() ? 'Копия данных хранится в Google Таблице, но резервные копии лишними не будут.' : 'Данные хранятся только на этом устройстве — делайте резервные копии или подключите Google Таблицу.'} Если файл не скачивается, используйте «Скопировать данные».</div>
     <button class="secondary full" data-action="tour-start">${ic('help')} Пройти обучение заново</button>
@@ -10768,7 +11081,7 @@ function settings() {
     ['look', 'Внешний вид', 'Тема, цвет оформления и уведомления', () => part('Оформление', look)],
     ['security', 'Безопасность', 'PIN-код, вход по лицу или отпечатку', () => part('Вход в приложение', security)],
     ['finance', 'Учёт и деньги', 'Налоги, счета, статьи расходов и регулярные платежи', () => part('Учёт и расчёты', accounting) + part('Деньги и налоги', moneySettingsHtml())],
-    ['catalog', 'Склад и продажи', 'Склады и точки, скупка б/у, площадки, категории и свои модели', () => part('Склады и точки', locSettingsHtml()) + part('Чек-лист перед отгрузкой', checklistSettings(toggle)) + part('Скупка и trade-in', toggle('buyinOn', 'Скупка и trade-in б/у', 'Подвкладка на складе: приём старых компьютеров и деталей с оценкой, выкуп деньгами или в счёт покупки, учёт прибыли с перепродажи. Если не скупаете б/у — выключите: вкладка пропадёт, а уже принятые скупки, б/у на складе и выплаты клиентам сохранятся.')) + part('Площадки продаж', platforms_) + part('Категории комплектующих', categories) + part('Мои модели', mineBody, true)],
+    ['catalog', 'Склад и продажи', 'Склады и точки, скупка б/у, площадки, категории и свои модели', () => part('Магазины и склады', locSettingsHtml()) + part('Чек-лист перед отгрузкой', checklistSettings(toggle)) + part('Скупка и trade-in', toggle('buyinOn', 'Скупка и trade-in б/у', 'Подвкладка на складе: приём старых компьютеров и деталей с оценкой, выкуп деньгами или в счёт покупки, учёт прибыли с перепродажи. Если не скупаете б/у — выключите: вкладка пропадёт, а уже принятые скупки, б/у на складе и выплаты клиентам сохранятся.')) + part('Площадки продаж', platforms_) + part('Категории комплектующих', categories) + part('Мои модели', mineBody, true)],
     ['sync', 'Синхронизация', 'Google Таблица или Яндекс Диск и ваши устройства', () => `<div class="st-part w st-bare">${syncBody}</div>`],
     ['integrations', 'Интеграции', 'Яндекс Маркет, Ozon, Wildberries, Авито и онлайн-касса', () => `<div class="st-part w st-bare">${integrationsBody}</div>`],
     ['data', 'Приложение и данные', 'Установка, резервные копии, экспорт и сброс', () => part('Защита данных', safetyHtml()) + part('Установка приложения', installSettings()) + part('Данные и копии', dataBody)]
@@ -10821,8 +11134,8 @@ function settings() {
       const plats = `<div class="sv-tiles">${platforms().map((p, i) => { const lg = sdLogo(p.name); return tile('', `data-action="plat-edit" data-i="${i}"`, /sx-plt/.test(lg) || !lg ? `<em>${esc(p.name[0] || '?')}</em>` : lg, esc(p.name), `комиссия ${p.fee ? p.fee + '%' : 'не задана'}, налог ${p.tax == null ? s.defaultTax + '%' : p.tax + '%'}`, ib('plat-edit', `data-i="${i}"`, 'edit', 'Изменить') + (builtinPlat(p.name) ? '' : ib('plat-del', `data-i="${i}"`, 'trash', 'Удалить', 'bad'))); }).join('')}<button class="sv-tile add" data-action="plat-add"><span class="sv-tl">${ic('plus')}</span><span class="sv-tn"><b>Площадка</b><small>добавить свою</small></span></button></div><div class="notice">У каждой площадки свой налог и ожидаемая комиссия. Налог считается от полной цены продажи.</div>`;
       const cl = cats(), catT = `<div class="sv-tiles cats">${cl.map((c, i) => tile('', `data-action="cat-edit" data-i="${i}"`, ic(iconName(c.icon)), esc(c.name), `${c.single ? 'одна на сборку' : 'несколько на сборку'}, порог ${c.low == null ? s.lowStock : c.low}`, ib('cat-up', `data-i="${i}" ${i === 0 ? 'disabled' : ''}`, 'arrowUp', 'Выше') + ib('cat-down', `data-i="${i}" ${i === cl.length - 1 ? 'disabled' : ''}`, 'arrowDown', 'Ниже') + (c.name === FALLBACK_CAT ? '' : ib('cat-del', `data-i="${i}"`, 'trash', 'Удалить', 'bad')))).join('')}<button class="sv-tile add" data-action="cat-add"><span class="sv-tl">${ic('plus')}</span><span class="sv-tn"><b>Категория</b><small>добавить свою</small></span></button></div><div class="notice">Порядок здесь — порядок в конструкторе и фильтрах. Категорию «${FALLBACK_CAT}» удалить нельзя: в неё переносятся позиции удалённых категорий.</div>`;
       // склады — плитками: название, сколько штук и на какую сумму; плитка «добавить» рядом, как у площадок
-      const me = activeLoc(), locT = locSettingsHtml().replace(/<div class="rows loc-rows">[\s\S]*?Добавить склад или точку<\/button>/, `<div class="sv-tiles locs">${data.locations.map(l => `<div class="sv-tile sv-loc" role="button" tabindex="0" data-action="loc-open" data-value="${esc(l.id)}"><span class="sv-tl">${ic('box')}</span><span class="sv-tn"><b>${esc(l.name)}</b>${(t => t ? `<small>${esc(t)}</small>` : '')([l.addr, multiLoc() && l.id === me ? 'это устройство' : ''].filter(Boolean).join(', '))}</span><span class="sv-lm"><b>${money(locCapital(l.id))}</b><small>${plural(locUnits(l.id), ['штука', 'штуки', 'штук'])}</small></span></div>`).join('')}<button class="sv-tile sv-loc add" data-action="loc-open" data-value=""><span class="sv-tl">${ic('plus')}</span><span class="sv-tn"><b>Склад или точка</b><small>добавить ещё</small></span></button></div>`);
-      body = card('box', 'Склады и точки', locT) + card('cart', 'Площадки продаж', plats)
+      const locT = locSettingsHtml(); // магазины и склады — плитками, как площадки
+      body = card('store', 'Магазины и склады', locT) + card('cart', 'Площадки продаж', plats)
         + card('check', 'Чек-лист перед отгрузкой', checklistSettings(toggle)) + card('refresh', 'Скупка и trade-in', toggle('buyinOn', 'Скупка и trade-in б/у', 'Подвкладка на складе: приём старых компьютеров и деталей с оценкой, выкуп деньгами или в счёт покупки, учёт прибыли с перепродажи. Если не скупаете б/у — выключите: вкладка пропадёт, а уже принятые скупки, б/у на складе и выплаты клиентам сохранятся.'))
         + card('layers', 'Категории комплектующих', catT, 'w') + card('star', 'Мои модели', mineBody, 'w');
     } else if (id === 'sync') {
@@ -10831,7 +11144,8 @@ function settings() {
       const state = syncBody.slice(a, pl > 0 ? pl : st), setup = syncBody.slice(st, syncBody.indexOf('</section>', st) + 10);
       const dev = devicesHtml().replace(/^<section class="sy-card">\s*<div class="sy-head">[\s\S]*?<\/small><\/div><\/div>/, '').replace(/<\/section>\s*$/, '');
       body = (YA_CLIENT_ID ? card('cloud', 'Где хранить данные', plans.replace(/<div class="sy-plans-title">[^<]*<\/div>/, ''), 'w') : '')
-        + card('refresh', 'Состояние', state) + card('phone', 'Устройства', dev) + `<div class="sv-raw w">${setup}</div>`;
+        + card('refresh', 'Состояние', state) + card('phone', 'Устройства', dev)
+        + (pairCardHtml(true) ? card('phone', 'Телефон и планшет', pairCardHtml(true), 'w') : '') + `<div class="sv-raw w">${setup}</div>`;
     } else if (id === 'integrations') {
       const sel = INTS.find(x => x[0] === ui.intSel) || INTS[0];
       viz = `<div class="sv-ints">${INTS.map(([k, logo, cls, name, , st]) => `<button class="sv-int ${st[0]}${k === sel[0] ? ' on' : ''}" data-action="int-sel" data-value="${k}" aria-pressed="${k === sel[0]}"><span class="sy-ic ${cls}">${logo}</span><b>${name}</b>${pill(st)}</button>`).join('')}</div>`;
@@ -11269,7 +11583,7 @@ async function importData() {
   // адрес таблицы, ключ, PIN и Face ID остаются от этого устройства: файл копии не может перенаправить синхронизацию
   ['apiUrl', 'apiKey', 'cloud', 'yaToken', 'yaLogin', 'pinHash', 'pinSalt'].forEach(k => { next.settings[k] = keep[k]; });
   Object.assign(next.settings, { bioId: keep.bioId, bioPub: keep.bioPub, bioAlg: keep.bioAlg });
-  data = next; builderSel = {}; builderName = null;
+  DB = next; builderSel = {}; builderName = null;
   save(); applyAppearance(); closeModal(); render(); toast('Данные восстановлены');
 }
 /* всё, что приложение хранит на устройстве: базу, кэш заказов и возвратов, уведомления, копию до загрузки из таблицы,
@@ -11278,7 +11592,7 @@ function wipeAll() {
   try { Object.keys(localStorage).filter(k => (k.indexOf(STORAGE_KEY) === 0 && k !== DEVICE_KEY && k !== HINT_KEY) || k === 'ocw').forEach(k => localStorage.removeItem(k)); } catch (e) {}
   try { indexedDB.deleteDatabase(FILES_DB); } catch (e) {}
   try { if (window.caches) caches.delete('open-computers-icons'); } catch (e) {}
-  data = migrate({}); syncState = { dirty: false, lastSyncAt: '', lastError: '' };
+  DB = migrate({}); syncState = { dirty: false, lastSyncAt: '', lastError: '' };
   clearTimeout(syncTimer);
   setTimeout(() => location.reload(), 150);
 }
@@ -11299,8 +11613,8 @@ async function resetSettings() {
    База покупателей с историей покупок, сервисные обращения (гарантийные и платные ремонты)
    и сроки гарантии с напоминанием клиенту. Детали на ремонт берутся со склада, оплата платного
    ремонта при выдаче попадает на счёт, а в отчёте о прибыли — строка «Сервис и гарантия». */
-const findClient = id => (id ? data.clients.find(c => c.id === id) || null : null);
-const findTicket = id => data.service.find(t => t.id === id);
+const findClient = id => (id ? DB.clients.find(c => c.id === id) || null : null);
+const findTicket = id => DB.service.find(t => t.id === id);
 const digits = v => String(v || '').replace(/\D/g, '');
 const phoneKey = v => { const d = digits(v); return d.length >= 10 ? d.slice(-10) : ''; };
 const isEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || '').trim());
@@ -11489,7 +11803,7 @@ function createTicket() {
   if (!name && !contact) return toast('Укажите клиента: имя или телефон');
   const clientId = linkClient(name, contact, b ? b.clientId : 0);
   if (b && !findClient(b.clientId)) { b.clientId = clientId; if (!b.buyer) b.buyer = name; if (!b.buyerContact) b.buyerContact = contact; }
-  const at = nowInput(), t = migrateTicket({ id: uid(), no: Math.max(0, ...data.service.map(x => x.no)) + 1, clientId, buildId: b ? b.id : 0, device: b ? b.name : device,
+  const at = nowInput(), t = migrateTicket({ id: uid(), no: Math.max(0, ...DB.service.map(x => x.no)) + 1, clientId, buildId: b ? b.id : 0, device: b ? b.name : device,
     problem, kit: $('svKit').value.trim(), paid: $('svPaid').value === '1', master: myStaffId(), stage: 'received', at, history: [{ at, stage: 'received', note: '' }] });
   data.service.push(t);
   save(); render(); toast(`Обращение № ${t.no} принято`);
@@ -11623,7 +11937,7 @@ async function deleteTicket(id) {
    Клиент приносит старый компьютер или детали: оцениваем по позициям (цена выкупа за штуку),
    платим деньгами или в счёт покупки (trade-in) и разбираем на склад как б/у — либо выставляем
    компьютер целиком. Выплата клиенту — расход со счёта; прибыль видна, когда б/у детали продаются. */
-const findBuyin = id => data.buyins.find(t => t.id === id) || null;
+const findBuyin = id => DB.buyins.find(t => t.id === id) || null;
 const biBought = t => t.status === 'stocked' || t.status === 'whole';
 
 /* перепродажа: по каждой позиции — сколько продано и в работе; выручка и прибыль продажи делятся по себестоимости деталей */
@@ -11949,7 +12263,7 @@ function saveBuyin(id, mode) {
   const name = $('biClient').value.trim().slice(0, 80), contact = $('biPhone').value.trim().slice(0, 64);
   if (buy && !name && !contact) return toast('Укажите, у кого выкупаем: имя или телефон');
   let t = findBuyin(id);
-  if (!t) { t = migrateBuyin({ id: uid(), no: Math.max(0, ...data.buyins.map(x => x.no)) + 1, at: nowInput() }); data.buyins.push(t); }
+  if (!t) { t = migrateBuyin({ id: uid(), no: Math.max(0, ...DB.buyins.map(x => x.no)) + 1, at: nowInput() }); data.buyins.push(t); }
   Object.assign(t, {
     kind: biKind, clientId: name || contact ? linkClient(name, contact, t.clientId) : 0,
     title: ($('biTitle').value.trim() || (biKind === 'pc' ? 'Компьютер' : items.length === 1 ? items[0].name : `Детали: ${items.length} поз.`)).slice(0, 100),
@@ -12024,68 +12338,146 @@ async function deleteBuyin(id) {
   save(); closeModal(); render(); toast('Удалено');
 }
 
-/* ---------- Склады и точки ----------
-   Пока точка одна, склад выглядит как обычно. Со второй точкой появляются остатки по точкам,
-   фильтр по точке на складе и вкладка «Перемещения» (сразу или «в пути» с приёмом на месте). */
+/* ---------- Склады и магазины: склад, настройки, меню ----------
+   Пока точка одна, склад выглядит как обычно. Со второй точкой появляются остатки по точкам, переключатель
+   «где товар» над складом, метки точки у товара и вкладка «Перемещения» (сразу или «в пути» с приёмом на месте).
+   Со вторым магазином в меню слева появляется выбор магазина (см. «Склады и магазины» в начале файла). */
 const multiLoc = () => data.locations.length > 1;
-const activeLoc = () => activeLocIn(data);
+const activeLoc = () => activeLocIn(DB);
 const findLoc = id => data.locations.find(l => l.id === id) || null;
 const locName = id => (findLoc(id) || {}).name || 'точка удалена';
+const locIcon = l => (l && l.kind === 'store' ? 'store' : 'box');
+const locKindName = l => (l && l.kind === 'store' ? 'магазин' : 'склад');
 const locQty = (x, id) => (x.locs && x.locs[id]) || 0;
-const shownQty = x => (multiLoc() && ui.whLoc && findLoc(ui.whLoc) ? locQty(x, ui.whLoc) : x.qty);
+// точки, которые видит открытый магазин: при своём товаре — его полка и склады; иначе все
+const whPlaces = () => { const s = curShop(); return s && !DB.settings.shopShare.stock ? DB.locations.filter(l => l.id === s || l.kind === 'wh') : DB.locations; };
+const whScoped = () => whPlaces().length < DB.locations.length;
+const whPick = () => (ui.whLoc && whPlaces().some(l => l.id === ui.whLoc) ? ui.whLoc : '');
+const placeQty = x => sum(whPlaces(), l => locQty(x, l.id));
+const shownQty = x => (whPick() ? locQty(x, whPick()) : whScoped() ? placeQty(x) : x.qty);
 const transitMoves = () => data.moves.filter(m => m.status === 'transit');
 const transitQty = x => sum(transitMoves(), m => sum(m.items.filter(i => i.stockId === x.id), i => i.n));
 const locUnits = id => sum(data.stock, x => locQty(x, id));
 const locCapital = id => sum(data.stock, x => locQty(x, id) * x.cost);
 const locsText = x => data.locations.filter(l => locQty(x, l.id)).map(l => `${l.name}: ${locQty(x, l.id)}`).concat(transitQty(x) ? [`в пути: ${transitQty(x)}`] : []).join(' · ') || 'нигде нет';
-/* выбор точки над складом: все или одна */
+/* переключатель над складом: «все места» или одна точка — кнопки в одну строку, выбранная чёрная */
 function locSegHtml() {
-  if (!multiLoc()) return '';
-  const cur = findLoc(ui.whLoc) ? ui.whLoc : '';
-  return `<label class="loc-pick">${ic('box')}<select id="whLocSel" aria-label="Точка">${[['', 'Все точки', sum(data.stock, x => x.qty)], ...data.locations.map(l => [l.id, l.name, locUnits(l.id)])].map(([id, n, u]) =>
-    `<option value="${esc(id)}" ${cur === id ? 'selected' : ''}>${esc(n)} · ${u} шт.</option>`).join('')}</select>${ic('chevronRight', 'loc-chev')}</label>`;
+  const pl = whPlaces();
+  if (pl.length < 2) return '';
+  const cur = whPick();
+  const btn = (id, icon, name, n) => `<button type="button" class="whp-b${cur === id ? ' on' : ''}" data-action="wh-place" data-value="${esc(id)}" aria-pressed="${cur === id}">${ic(icon)}<span>${esc(name)}</span><em>${n}</em></button>`;
+  return `<div class="whp" role="group" aria-label="Где товар">${btn('', 'layers', whScoped() ? 'Всё доступное' : 'Все точки', sum(data.stock, placeQty))}${pl.map(l => btn(l.id, locIcon(l), l.name, locUnits(l.id))).join('')}</div>`;
+}
+/* метка у товара: на какой точке он лежит (в режиме «все точки»). Одна точка — её название, несколько — первая и «+N» */
+function whLocTag(x) {
+  if (whPlaces().length < 2 || whPick()) return '';
+  const at = whPlaces().filter(l => locQty(x, l.id) > 0);
+  if (!at.length) return '';
+  const t = at.length === 1 ? at[0].name : plural(at.length, ['точка', 'точки', 'точек']);
+  return `<em class="whl-loc" title="${esc(at.map(l => `${l.name}: ${locQty(x, l.id)} шт.`).join(', '))}">${ic(at.length === 1 ? locIcon(at[0]) : 'layers')}<span>${esc(t)}</span></em>`;
 }
 
-/* настройки: список точек, добавление, точка этого устройства */
+/* настройки: магазины и склады плитками, что у магазинов общее, точка этого устройства */
+const SHOP_SHARE = [
+  ['stock', 'Товар общий', 'Включено — каждый магазин видит и берёт товар со всех точек. Выключено — у магазина своя полка, а склады общие: товар в магазин привозят перемещением.'],
+  ['money', 'Деньги общие', 'Включено — одни счета, операции и займы на всю компанию. Выключено — у каждого магазина свои счета, расходы и займы.'],
+  ['staff', 'Сотрудники общие', 'Выключено — у каждого магазина свой список сотрудников и журнал работ.'],
+  ['clients', 'Клиенты общие', 'Включено — одна база покупателей на все магазины.']
+];
 function locSettingsHtml() {
-  const me = activeLoc();
-  return `<div class="notice">${multiLoc() ? 'Остатки на складе считаются по каждой точке. Сборки, продажи и ремонты списывают детали с точки этого устройства, а если там не хватает — с остальных.' : 'Сейчас точка одна — склад выглядит как обычно. Добавьте вторую: появятся остатки по точкам и перемещение товара между ними.'}</div>
-    <div class="rows loc-rows">${data.locations.map(l => `<div class="brow clickable" data-action="loc-open" data-value="${esc(l.id)}"><span class="brow-ic">${ic('box')}</span>
-      <div class="brow-main"><b>${esc(l.name)}</b><small>${esc([l.addr, plural(locUnits(l.id), ['штука', 'штуки', 'штук'])].filter(Boolean).join(' · '))}</small></div>
-      <div class="brow-side"><b>${money(locCapital(l.id))}</b>${multiLoc() && l.id === me ? '<span class="badge status-sale">это устройство</span>' : ''}</div></div>`).join('')}</div>
-    <button class="secondary full" data-action="loc-open" data-value="" style="margin-top:10px">${ic('plus')} Добавить склад или точку</button>
-    ${multiLoc() ? `<div class="field" style="margin-top:14px"><label for="myLoc">Это устройство работает на точке</label><select id="myLoc">${data.locations.map(l => `<option value="${esc(l.id)}" ${l.id === me ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>
-      <small class="hint">Запоминается только на этом устройстве. С этой точки списываются детали в сборках и продажах, на неё же встаёт новый товар.</small></div>` : ''}`;
+  const me = activeLoc(), sh = DB.settings.shopShare;
+  const tile = l => `<div class="sv-tile sv-loc" role="button" tabindex="0" data-action="loc-open" data-value="${esc(l.id)}"><span class="sv-tl">${ic(locIcon(l))}</span><span class="sv-tn"><b>${esc(l.name)}</b><small>${esc([locKindName(l), l.addr, multiLoc() && l.id === me ? 'это устройство' : ''].filter(Boolean).join(', '))}</small></span><span class="sv-lm"><b>${money(locCapital(l.id))}</b><small>${plural(locUnits(l.id), ['штука', 'штуки', 'штук'])}</small></span></div>`;
+  const notice = multiLoc() ? 'Магазин — торговая точка: свои продажи, сборки, скупка и ремонты; переключаются магазины в меню слева. Склад — только хранение товара, он общий для всех магазинов.'
+    : 'Сейчас точка одна. Добавьте склад — появятся остатки по складам и перемещение товара. Добавьте магазин — у него будут свои продажи, сборки и сотрудники.';
+  const share = multiShop() ? `<div class="loc-share"><b class="loc-share-h">Что у магазинов общее</b>${SHOP_SHARE.map(([k, t, h]) => `<label class="switch-row"><span><b>${t}</b><small>${h}</small></span><span class="switch"><input type="checkbox" data-shopshare="${k}" ${sh[k] ? 'checked' : ''}><i></i></span></label>`).join('')}<small class="hint">Продажи, сборки, скупка и ремонты у каждого магазина всегда свои.</small></div>` : '';
+  return `<div class="notice">${notice}</div>
+    <div class="sv-tiles locs">${DB.locations.map(tile).join('')}<button class="sv-tile sv-loc add" data-action="loc-open" data-value=""><span class="sv-tl">${ic('plus')}</span><span class="sv-tn"><b>Склад или магазин</b><small>добавить ещё</small></span></button></div>
+    ${share}
+    ${multiLoc() ? `<div class="field" style="margin-top:14px"><label for="myLoc">Это устройство работает на точке</label><select id="myLoc">${DB.locations.map(l => `<option value="${esc(l.id)}" ${l.id === myLoc || (!findLoc(myLoc) && l.id === mainStore().id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>
+      <small class="hint">Запоминается только на этом устройстве. С этой точки списываются детали в сборках и продажах, на неё же встаёт новый товар. Когда в меню выбран магазин — детали берутся с его полки.</small></div>` : ''}`;
 }
+/* окно точки: сначала вид — склад или магазин (для новой выбрать обязательно), затем название и адрес */
 function openLoc(id) {
-  const l = id ? findLoc(id) : null;
-  modal(`${modalHead(l ? l.name : 'Новый склад или точка')}
-    <div class="field"><label for="locName">Название</label><input id="locName" value="${esc(l ? l.name : '')}" maxlength="40" autocomplete="off" placeholder="Например, Магазин на Ленина"></div>
+  const l = id ? findLoc(id) : null, k = l ? l.kind : '';
+  const kb = (v, icon, t, d) => `<button type="button" class="loc-kind${k === v ? ' on' : ''}" data-action="loc-kind" data-value="${v}" aria-pressed="${k === v}"><span class="loc-kind-ic">${ic(icon)}</span><span><b>${t}</b><small>${d}</small></span></button>`;
+  modal(`${modalHead(l ? l.name : 'Новая точка')}
+    <div class="field"><label>Что это за точка</label><div class="loc-kinds" role="group" aria-label="Вид точки">
+      ${kb('wh', 'box', 'Склад', 'Только хранение товара. Общий для всех магазинов: товар между точками возят перемещением.')}
+      ${kb('store', 'store', 'Магазин', 'Торговая точка: свои продажи, сборки, скупка и сотрудники. Переключение магазинов — в меню слева.')}
+    </div><input type="hidden" id="locKind" value="${k}"></div>
+    <div class="field"><label for="locName">Название</label><input id="locName" value="${esc(l ? l.name : '')}" maxlength="40" autocomplete="off" placeholder="Например, Магазин на Ленина или Склад на Заводской"></div>
     <div class="field"><label for="locAddr">Адрес <span class="muted">— необязательно</span></label><input id="locAddr" value="${esc(l ? l.addr : '')}" maxlength="120" autocomplete="off"></div>
     ${l ? `<div class="detail-list"><div class="detail-line"><small>Товара на точке</small><b>${plural(locUnits(l.id), ['штука', 'штуки', 'штук'])} · ${money(locCapital(l.id))}</b></div></div>` : ''}
     <button class="cta full" data-action="loc-save" data-value="${l ? esc(l.id) : ''}">${l ? 'Сохранить' : 'Добавить'}</button>
     ${l && multiLoc() ? `<button class="danger-btn full" data-action="loc-del" data-value="${esc(l.id)}" style="margin-top:8px">Удалить точку</button>` : ''}`);
 }
+function pickLocKind(v) {
+  if (!$('locKind')) return;
+  $('locKind').value = v;
+  document.querySelectorAll('.loc-kind').forEach(b => { const on = b.dataset.value === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  if (!$('locName').value.trim()) $('locName').focus();
+}
+// записи, помеченные этим магазином (продажи, сборки, деньги, сотрудники…)
+const shopRecords = id => sum([...SHOP_KEYS], k => DB[k].filter(x => x.shop === id).length);
+// у магазина со своими деньгами должны быть счета: новому — расчётный счёт и наличные
+function ensureShopAccounts() {
+  if (!multiShop() || DB.settings.shopShare.money) return;
+  const main = mainStore().id;
+  stores().filter(l => l.id !== main && !DB.accounts.some(a => a.shop === l.id)).forEach(l => {
+    DB.accounts.push(migrateAccount({ id: 'acc_' + uid(), name: 'Расчётный счёт', kind: 'bank', shop: l.id }), migrateAccount({ id: 'acc_' + uid(), name: 'Наличные', kind: 'cash', shop: l.id }));
+  });
+}
 function saveLoc(id) {
-  const name = $('locName').value.trim().slice(0, 40), addr = $('locAddr').value.trim().slice(0, 120);
+  const name = $('locName').value.trim().slice(0, 40), addr = $('locAddr').value.trim().slice(0, 120), kind = $('locKind').value;
+  if (kind !== 'store' && kind !== 'wh') return toast('Выберите, что это: склад или магазин');
   if (!name) return toast('Укажите название');
-  if (data.locations.some(l => l.id !== id && l.name.toLowerCase() === name.toLowerCase())) return toast('Точка с таким названием уже есть');
+  if (DB.locations.some(l => l.id !== id && l.name.toLowerCase() === name.toLowerCase())) return toast('Точка с таким названием уже есть');
   const l = id ? findLoc(id) : null;
-  if (l) Object.assign(l, { name, addr });
-  else data.locations.push({ id: 'loc_' + uid(), name, addr });
+  if (l && l.kind === 'store' && kind === 'wh') {
+    if (stores().length < 2) return toast('Это единственный магазин — хотя бы один магазин должен остаться');
+    if (shopRecords(l.id)) return toast(`У магазина «${l.name}» есть свои продажи или записи — складом его сделать нельзя`);
+  }
+  const wasMulti = multiShop();
+  if (l) Object.assign(l, { name, addr, kind });
+  else DB.locations.push({ id: 'loc_' + uid(), name, addr, kind });
+  ensureShopAccounts();
   save(); closeModal(); render();
-  toast(l ? 'Сохранено' : data.locations.length === 2 ? `Точка «${name}» добавлена. Весь текущий товар — на «${data.locations[0].name}»` : `Точка «${name}» добавлена`);
+  toast(l ? 'Сохранено' : kind === 'store' ? (wasMulti ? `Магазин «${name}» добавлен — переключиться можно в меню слева` : `Магазин «${name}» добавлен. Выбор магазина — в меню слева, что у магазинов общее — здесь же, ниже`)
+    : DB.locations.length === 2 ? `Склад «${name}» добавлен. Весь текущий товар — на «${DB.locations[0].name}»` : `Склад «${name}» добавлен`);
 }
 async function deleteLoc(id) {
   const l = findLoc(id);
   if (!l || !multiLoc()) return;
+  if (l.kind === 'store' && stores().length < 2) return toast('Это единственный магазин — удалить его нельзя');
   const units = locUnits(id), moving = transitMoves().some(m => m.from === id || m.to === id);
   if (units) return toast(`На точке «${l.name}» ${plural(units, ['штука', 'штуки', 'штук'])} товара — сначала переместите его`);
   if (moving) return toast('С этой точкой есть перемещение «в пути» — сначала примите или отмените его');
-  if (!(await confirmBox(`Удалить точку «${l.name}»? История перемещений сохранится.`, 'Удалить'))) return;
-  data.locations = data.locations.filter(x => x !== l);
+  const recs = l.kind === 'store' ? shopRecords(id) : 0, to = stores().find(s => s.id !== id);
+  if (!(await confirmBox(`Удалить ${l.kind === 'store' ? 'магазин' : 'склад'} «${l.name}»?${recs ? ` Его продажи, сборки и другие записи перейдут в магазин «${to.name}».` : ''} История перемещений сохранится.`, 'Удалить'))) return;
+  if (recs) SHOP_KEYS.forEach(k => DB[k].forEach(x => { if (x.shop === id) x.shop = to.id; }));
+  DB.locations = DB.locations.filter(x => x !== l);
   if (ui.whLoc === id) ui.whLoc = '';
+  if (curShopId === id) setShop('');
   save(); closeModal(); render(); toast('Точка удалена');
+}
+
+/* выбор магазина в меню слева: кнопка с названием открытого магазина, под ней раскрывается список (в самом меню, без окна) */
+function setShop(id) {
+  curShopId = id;
+  try { localStorage.setItem(SHOP_KEY, id); } catch (e) {}
+  ui.whLoc = ''; ui.shopMenu = false; scopeTick++;
+}
+function shopNavRender() {
+  const brand = document.querySelector('.bottom-nav .nav-brand');
+  if (!brand) return;
+  let box = $('navShop');
+  if (!multiShop()) { if (box) box.remove(); return; }
+  if (!box) { box = document.createElement('div'); box.id = 'navShop'; box.className = 'nav-shop'; brand.after(box); }
+  const cur = curShop(), open = !!ui.shopMenu;
+  const it = (id, name, icon, sub) => `<button type="button" role="menuitemradio" aria-checked="${cur === id}" class="nav-shop-it${cur === id ? ' on' : ''}" data-action="shop-go" data-value="${esc(id)}" tabindex="${open ? 0 : -1}">${ic(icon)}<span><b>${esc(name)}</b><small>${sub}</small></span>${cur === id ? ic('check', 'nav-shop-ok') : ''}</button>`;
+  const html = `<button type="button" class="nav-shop-btn${open ? ' open' : ''}" data-action="shop-menu" aria-haspopup="menu" aria-expanded="${open}" aria-controls="navShopMenu">${ic(cur ? 'store' : 'layers')}<span><small>${cur ? 'Магазин' : 'Сводка'}</small><b>${esc(cur ? locName(cur) : 'Все магазины')}</b></span>${ic('chevronRight', 'nav-shop-chev')}</button>
+    <div class="nav-shop-menu${open ? ' open' : ''}" id="navShopMenu" role="menu" aria-hidden="${!open}"><div class="nav-shop-in">${it('', 'Все магазины', 'layers', 'итог по всем точкам')}${stores().map(l => it(l.id, l.name, 'store', esc(l.addr || 'магазин'))).join('')}</div></div>`;
+  if (box.innerHTML !== html) box.innerHTML = html;
 }
 
 /* вкладка «Перемещения»: точки с остатками и история */
@@ -12201,7 +12593,7 @@ async function undoMove(id) {
    Карточки сотрудников со схемой оплаты; начисления за месяц считаются по их работе:
    оклад + плата за каждую собранную сборку + процент с проданных + плата за выданный ремонт.
    Выплата — операция «Зарплата» со счёта (видна в «Финансах» и в отчёте о прибыли). */
-const findStaff = id => (id ? data.staff.find(x => x.id === id) || null : null);
+const findStaff = id => (id ? DB.staff.find(x => x.id === id) || null : null);
 const staffName = id => (findStaff(id) || {}).name || '';
 const activeStaff = () => data.staff.filter(x => x.active);
 const myStaffId = () => (findStaff(myStaff) && findStaff(myStaff).active ? myStaff : 0);
@@ -12572,7 +12964,9 @@ async function saveStaff(id) {
   const activeNow = $('stActive') ? $('stActive').checked : true;
   Object.assign(x, migrateStaff({ id: x.id, name, role: $('stRole').value, phone: $('stPhone').value, note: $('stNote').value, at: $('stAt').value || x.at,
     active: activeNow, until: activeNow ? '' : x.until || nowInput(),
-    pay: { base: $('stBase').value, perBuild: $('stBuild').value, salePct: $('stPct').value, saleBase: $('stPctBase').value, perRepair: $('stRepair').value }, priceList: $('stPrice').value, payHist: x.payHist, app: app || undefined }));
+    pay: { base: $('stBase').value, perBuild: $('stBuild').value, salePct: $('stPct').value, saleBase: $('stPctBase').value, perRepair: $('stRepair').value }, priceList: $('stPrice').value, payHist: x.payHist, app: app || undefined,
+    // магазин сотрудника не теряется при сохранении; выбранная точка приложения — магазин → сотрудник работает в нём
+    shop: app && storesIn(DB).some(l => l.id === app.loc) ? app.loc : x.shop }));
   if (!myStaffId() && activeStaff().length === 1) setMyStaff(activeStaff()[0].id); // единственный сотрудник — сразу «на этом устройстве»
   save(); closeModal(); render(); toast(id ? 'Сохранено' : `Сотрудник «${name}» добавлен`);
 }
@@ -12588,14 +12982,14 @@ const workerLink = () => new URL('worker.html', location.href).href.split('#')[0
 function staffAppHtml(x) {
   const a = x.app, sw = (fid, title, hint, on) => `<label class="switch-row"><span><b>${title}</b>${hint ? `<small>${hint}</small>` : ''}</span><span class="switch"><input type="checkbox" id="${fid}" ${on ? 'checked' : ''}><i></i></span></label>`;
   return `<div class="cat-title">Приложение сотрудника</div>
-    <div class="notice">Отдельное урезанное приложение: сотрудник входит по своему логину и паролю и видит только свои разделы — без цен, клиентов, финансов и настроек. Данные целиком ему не передаются.</div>
+    <div class="notice">Отдельное урезанное приложение: сотрудник входит по своему логину и паролю и видит только свои разделы — без цен, клиентов, финансов и настроек. Данные целиком ему не передаются. Google Таблицу сотруднику не открывайте: в ней видно всё.</div>
     ${sw('stAppOn', 'Доступ к приложению', 'Выключите — и сотрудник сразу перестанет входить.', a.on)}
     <div class="form-grid">
       <div class="field"><label for="stLogin">Логин</label><input id="stLogin" value="${esc(a.login)}" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="например, andrey"></div>
-      <div class="field"><label for="stPass">${a.hash ? 'Новый пароль' : 'Пароль'}</label><input id="stPass" type="password" maxlength="64" autocomplete="new-password" placeholder="${a.hash ? 'не менять' : 'минимум 6 символов'}"></div>
+      <div class="field"><label for="stPass">${a.hash ? 'Новый пароль' : 'Пароль'}</label><input id="stPass" type="password" maxlength="64" autocomplete="new-password" placeholder="${a.hash ? 'не менять' : `минимум ${PASS_MIN} символов`}"></div>
     </div>
     ${STAFF_SECTIONS.map(([k, l]) => sw('stSec_' + k, l, { receive: 'Отмечать поступления на склад', build: 'Собирать компьютеры из деталей на складе', ship: 'Отмечать отгрузку готовых сборок', works: 'Отмечать сделанные работы по прайс-листу' }[k], a.sections.includes(k))).map((html, i) => (STAFF_SECTIONS[i][0] === 'works' ? `<div class="st-pay ${payModeAt(x) === 'piece' ? '' : 'hidden'}" data-pay="piece">${html}</div>` : html)).join('')}
-    ${multiLoc() ? `<div class="field"><label for="stAppLoc">Точка</label><select id="stAppLoc">${data.locations.map(l => `<option value="${esc(l.id)}" ${l.id === (findLoc(a.loc) ? a.loc : data.locations[0].id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select><small class="hint">Сотрудник видит и собирает только то, что лежит на этой точке.</small></div>` : ''}
+    ${multiLoc() ? `<div class="field"><label for="stAppLoc">Точка</label><select id="stAppLoc">${data.locations.map(l => `<option value="${esc(l.id)}" ${l.id === (findLoc(a.loc) ? a.loc : recShopIn(DB, 'staff', x)) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select><small class="hint">Сотрудник видит и собирает только то, что лежит на этой точке.${multiShopIn(DB) ? ' Сборки к продаже и отгрузке — только своего магазина.' : ''}</small></div>` : ''}
     ${a.on && a.hash ? (googleReady() ? `<div class="btn-row"><button type="button" class="secondary" data-action="st-link">${ic('copy')} Ссылка на приложение</button><button type="button" class="secondary" data-action="st-revoke" data-id="${x.id}">${ic('lock')} Выйти везде</button></div>
       <small class="hint">Отправьте ссылку сотруднику: он откроет её и войдёт со своим логином. Приложение можно установить на телефон, как и главное.</small>`
       : '<div class="notice warning">Приложение сотрудника работает через Google Таблицу — подключите её в Настройки → «Синхронизация».</div>') : ''}`;
@@ -12607,6 +13001,41 @@ async function staffHash(salt, pass) {
   for (let i = 1; i < 500; i++) h = await dig(salt + h);
   return h;
 }
+/* Требования к новому паролю сотрудника: от 8 знаков и не из тех, что подбирают первыми. Проверяется только при
+   создании и смене — уже заданные пароли продолжают работать. Возвращает текст ошибки или '' */
+const PASS_MIN = 8;
+const PASS_WORDS = new Set('password passw0rd p@ssword p@ssw0rd pass qwerty qwert qwertyui qwertyuiop qwerty1 asdfgh asdfghjk asdfghjkl zxcvbn zxcvbnm qazwsx qazwsxedc 1qaz2wsx 1q2w3e4r 1q2w3e4r5t q1w2e3r4 q1w2e3r4t5 abc abcd abc123 a1b2c3d4 admin administrator root user login test guest welcome iloveyou sunshine princess football baseball monkey dragon master letmein trustno1 superman batman shadow pokemon google internet computer computers samsung opencomputers open worker sklad magazin sborka rabota parol privet lubov marina natasha пароль пароль1 йцукен йцукенг йцукенгш йцукенгшщз фывапр фывапролд ячсмить привет любовь админ сотрудник склад магазин сборка работа компьютер наташа марина максим'.split(' '));
+const PASS_ROWS = ['01234567890123456789', 'abcdefghijklmnopqrstuvwxyz', 'qwertyuiopasdfghjklzxcvbnm', 'абвгдежзийклмнопрстуфхцчшщъыьэюя', 'йцукенгшщзхъфывапролджэячсмитьбю'];
+/* ряды, по которым ведут пальцем: строки и столбики клавиатуры, цифровой блок, алфавит (каждый — и задом наперёд) */
+const PASS_RUNS = '01234567890 qwertyuiop asdfghjkl zxcvbnm йцукенгшщзхъ фывапролджэ ячсмитьбю 1qaz 2wsx 3edc 4rfv 5tgb 6yhn 7ujm 1йфя 2цыч 3увс 4кам 5епи 6нрт 7гоь 147 258 369 159 357 abcdefghijklmnopqrstuvwxyz абвгдежзийклмнопрстуфхцчшщъыьэюя'.split(' ').join('\n');
+const PASS_RUNS_BACK = [...PASS_RUNS].reverse().join('');
+const passRun = c => new Set(c).size === 1 || PASS_RUNS.includes(c) || PASS_RUNS_BACK.includes(c);
+/* сколько знаков останется, если убрать все ряды и повторы длиной от min: «qwe12345» → 0, «a1234567» → 1 */
+function passRest(p, min) {
+  const left = [0];
+  for (let i = 1; i <= p.length; i++) {
+    left[i] = left[i - 1] + 1;
+    for (let j = i - min; j >= 0 && passRun(p.slice(j, i)); j--) left[i] = Math.min(left[i], left[j]);
+  }
+  return left[p.length];
+}
+function passProblem(pass, login) {
+  if (pass.length < PASS_MIN) return `Пароль — минимум ${PASS_MIN} символов`;
+  const p = pass.toLowerCase(), l = String(login || '').toLowerCase(), easy = 'Такой пароль подбирают первым — придумайте другой';
+  // слово без цифр и знаков по краям: «Qwerty123!» — это всё ещё «qwerty»
+  const core = p.replace(/^[^a-zа-яё]+|[^a-zа-яё]+$/g, '');
+  if (l && (p === l || core === l || p.split(l).join('') === '' || (p.startsWith(l) && /^[\d!@#$%^&*._-]{0,4}$/.test(p.slice(l.length))))) return 'Пароль не должен повторять логин';
+  if (PASS_WORDS.has(p) || (core && PASS_WORDS.has(core))) return easy;
+  if (/^(.{1,4})\1+$/.test(p) || new Set(p).size < 3) return easy; // 11111111, 12341234, аббаабба из двух букв
+  const back = [...p].reverse().join('');
+  if (PASS_ROWS.some(r => r.includes(p) || r.includes(back))) return easy; // 12345678, 87654321, qwertyui
+  if (/^(0[1-9]|[12]\d|3[01])[.\-/]?(0[1-9]|1[0-2])[.\-/]?(19|20)\d\d$/.test(p)) return 'Дату рождения подобрать легко — придумайте другой пароль';
+  const rest = passRest(p, 3), every2 = n => [...p].filter((c, i) => i % 2 === n).join('');
+  if (rest <= 4 && rest < p.length - rest) return easy; // ряды и ещё несколько знаков: aa123456, 123qweasd, zaq12wsx
+  if (passRest(p, 2) === 0) return easy; // одни короткие ряды: 12qwaszx, 11223344
+  if (passRest(every2(0), 3) === 0 && passRest(every2(1), 3) === 0) return easy; // два ряда вперемешку: 1a2b3c4d
+  return '';
+}
 /* false — в форме ошибка (сообщение уже показано) */
 async function readStaffApp(x) {
   const a = Object.assign({}, x.app), on = $('stAppOn').checked, login = $('stLogin').value.trim().toLowerCase(), pass = $('stPass').value;
@@ -12615,7 +13044,8 @@ async function readStaffApp(x) {
   if ($('stAppLoc')) a.loc = $('stAppLoc').value;
   if (login && !/^[a-z0-9._-]{3,40}$/.test(login)) { toast('Логин — от 3 латинских букв, цифр, точки или дефиса'); return false; }
   if (login && data.staff.some(y => y.id !== x.id && y.app.login === login)) { toast('Такой логин уже у другого сотрудника'); return false; }
-  if (pass && pass.length < 6) { toast('Пароль — минимум 6 символов'); return false; }
+  const bad = pass && passProblem(pass, login);
+  if (bad) { toast(bad); return false; }
   if (on) {
     if (!login) { toast('Придумайте логин для входа'); return false; }
     if (!pass && !a.hash) { toast('Задайте пароль для входа'); return false; }
@@ -12806,6 +13236,7 @@ function bdDraftSync() {
 }
 /* animate=true — при переходе между разделами: страница плавно появляется, график «вырастает», сумма «набегает» */
 function render(animate) {
+  shopNavRender(); // выбор магазина в меню слева (со второго магазина)
   const view = views[route] || dashboard;
   // экран финансов живёт в отдельном слое поверх всего приложения (#finRoot):
   // так на него не влияют анимации и отступы основной страницы, и он всегда во весь экран
@@ -12841,7 +13272,8 @@ function render(animate) {
   navSubRender(); // подпункты «Склад / Скупка» под «Склад» в меню компьютера
   // счётчики в меню компьютера: позиций на складе и новых заказов площадок
   const navCnt = (r, n) => { const b = document.querySelector(`.nav-item[data-route="${r}"]`); if (b) { if (n) b.dataset.count = n; else delete b.dataset.count; } };
-  try { navCnt('warehouse', data.stock.filter(x => x.qty > 0).length); navCnt('builds', marketPending().length + ozonPending().length + wbPending().length + avPending().length); } catch (err) {}
+  // у магазина со своим товаром в счётчике склада — его полка и склады
+  try { navCnt('warehouse', data.stock.filter(x => x.qty > 0 && (!whScoped() || placeQty(x) > 0)).length); navCnt('builds', marketPending().length + ozonPending().length + wbPending().length + avPending().length); } catch (err) {}
   const bell = $('bellBtn'); if (bell) bell.classList.toggle('active', route === 'inbox');
   updateTopBtns();
   updateBell();
@@ -13145,6 +13577,10 @@ const actions = {
   'loc-open': el => openLoc(el.dataset.value),
   'loc-save': el => saveLoc(el.dataset.value),
   'loc-del': el => deleteLoc(el.dataset.value),
+  'loc-kind': el => pickLocKind(el.dataset.value),
+  'wh-place': el => { ui.whLoc = el.dataset.value; render(); },
+  'shop-menu': () => { ui.shopMenu = !ui.shopMenu; shopNavRender(); },
+  'shop-go': el => { const id = el.dataset.value; if (id === curShop()) { ui.shopMenu = false; shopNavRender(); return; } setShop(id); shopNavRender(); render(true); toast(id ? `Магазин «${locName(id)}»` : 'Все магазины — итог по всем точкам'); },
   'mv-new': el => { const x = findStock(idOf(el)); openMove(x ? { stockId: x.id, from: data.locations.map(l => l.id).find(id => locQty(x, id) > 0) } : {}); },
   'mv-step': el => mvStep(idOf(el), +el.dataset.value),
   'mv-save': () => saveMove(),
@@ -13165,7 +13601,7 @@ const actions = {
   'bik-quick-save': () => {
     const name = $('biqName').value.trim().slice(0, 80), contact = $('biqPhone').value.trim().slice(0, 64), title = $('biqTitle').value.trim().slice(0, 100), price = round2(Math.max(0, num($('biqSum').value)));
     if (!name && !title) { toast('Впишите клиента или что принесли'); return $('biqName').focus(); }
-    const t = migrateBuyin({ id: uid(), no: Math.max(0, ...data.buyins.map(x => x.no)) + 1, at: nowInput(), kind: 'pc', title: title || 'Компьютер', status: 'eval', method: 'cash',
+    const t = migrateBuyin({ id: uid(), no: Math.max(0, ...DB.buyins.map(x => x.no)) + 1, at: nowInput(), kind: 'pc', title: title || 'Компьютер', status: 'eval', method: 'cash',
       items: price ? [{ name: title || 'Оценка целиком', cat: FALLBACK_CAT, qty: 1, price }] : [] });
     t.clientId = name || contact ? linkClient(name, contact, 0) : 0; // телефон необязателен
     data.buyins.push(t);
@@ -13559,7 +13995,7 @@ const actions = {
   'wh-tobuild': el => {
     const x = findStock(idOf(el));
     if (!x || !(x.qty > 0)) return;
-    if ((builderSel[x.id] || 0) >= x.qty) return toast(`На складе только ${x.qty} шт.`);
+    if ((builderSel[x.id] || 0) >= availQty(x)) return toast(`На складе только ${availQty(x)} шт.`);
     builderSel[x.id] = (builderSel[x.id] || 0) + 1;
     ui.builderMode = 'build';
     if (el.closest && el.closest('.modal')) closeModal(); // из окна детали
@@ -13721,8 +14157,11 @@ const actions = {
   'bio-off': async () => { if (!(await confirmBox(`Отключить вход по ${bioName()}? Останется вход по PIN.`, 'Отключить'))) return; Object.assign(data.settings, { bioId: '', bioPub: '', bioAlg: 0 }); save(); render(); toast('Вход по биометрии отключён'); },
   'sync-now': () => pullCloud(true),
   'sheets-code': openSheetsCode,
+  'script-update': async () => { const p = scriptUpdate(); render(); await p; },
   'sheets-template': () => window.open(`https://docs.google.com/spreadsheets/d/${SHEETS_TEMPLATE}/copy`, '_blank', 'noopener'),
   'sheets-manual': () => { ui.sheetsManual = !ui.sheetsManual; render(); },
+  'pair-new': pairNewCode,
+  'key-rotate': rotateKey,
   'sheets-copy': async () => toast((await copyText(sheetsCode())) ? 'Код скопирован — вставьте его в Apps Script' : 'Не удалось скопировать — выделите код и скопируйте вручную'),
   'cloud-undo': undoCloudReplace,
   'backup-download': downloadBackup,
@@ -13839,7 +14278,7 @@ document.addEventListener('change', async e => {
   if (t.dataset && t.dataset.tax) { data.settings.tax[t.dataset.tax] = Math.min(100, Math.max(0, num(t.value, 0))); save(); return; }
   if (t.id === 'myStaffSel') { setMyStaff(+t.value); render(); toast(+t.value ? `На этом устройстве: ${staffName(+t.value)}` : 'Сотрудник устройства не выбран'); return; }
   if (t.id === 'bBuilt') { ui.builderBy = +t.value; return; }
-  if (t.id === 'whLocSel') { ui.whLoc = t.value; render(); return; }
+  if (t.dataset && t.dataset.shopshare) { DB.settings.shopShare[t.dataset.shopshare] = t.checked; ensureShopAccounts(); scopeTick++; save(); render(); return; }
   if (t.id === 'mvFrom') { $('mvList').innerHTML = mvListHtml(t.value); $('mvSum').innerHTML = mvSumHtml(); if ($('mvTo').value === t.value) $('mvTo').value = data.locations.find(l => l.id !== t.value).id; return; }
   if (t.id === 'myLoc') { myLoc = t.value; try { localStorage.setItem(LOC_KEY, myLoc); } catch (e) {} if (thisDevice()) setDevice(DEVICE_ID, { loc: myLoc }); render(); toast(`Это устройство — точка «${locName(myLoc)}»`); return; }
   if (t.id === 'biMethod') { $('biHint').textContent = biHint(t.value); const a = $('biAcc'), d = defAcc(t.value === 'tradein' ? 'sales' : 'purchases'); if (a && a.value !== 'none' && d) a.value = d; return; }
@@ -13903,6 +14342,158 @@ document.addEventListener('focusin', e => {
   if (!direct) setTimeout(() => t.blur(), 0); // сразу в момент фокуса браузер «снять» его не даёт
 });
 
+/* ---------- Обновления ----------
+   О новом выпуске приложение узнаёт по version.json на сайте ({ build, min, script }, пишет «Выпуск обновлений/release.js»):
+   — новый выпуск — полоска «Вышла новая версия» с кнопкой, её можно отложить;
+   — выпуск ниже обязательного (min) или данные сохранила более новая версия (needBuild в облаке или на устройстве) —
+     экран «Нужно обновить»: такое приложение ничего не сохраняет и не отправляет (updLock: persist, callCloud).
+   Скрипт Google Таблицы тоже обновляется кнопкой: загрузчик в таблице скачивает подписанный script-code.json.
+   Оформление — update.css (общий для компьютера и телефона). */
+const UPD_LATER_KEY = STORAGE_KEY + '_updLater';
+let updInfo = null, updBusy = false, updCheckedAt = 0;
+const scriptCodeUrl = () => (location.protocol === 'https:' ? new URL('script-code.json', location.href).href : '');
+function setUpdLock(need, why) {
+  need = Math.max(Math.floor(num(need)) || 0, APP_BUILD + 1);
+  if (updLock && updLock.need >= need) return;
+  updLock = { need, why };
+  updRender();
+}
+async function checkUpdate(force) {
+  if (location.protocol === 'file:' || (!force && Date.now() - updCheckedAt < 5 * 60000)) return;
+  updCheckedAt = Date.now();
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const j = await r.json();
+    updInfo = { build: Math.floor(num(j.build)), min: Math.floor(num(j.min)), script: Math.floor(num(j.script)) };
+  } catch (e) { return; }
+  if (updInfo.min > APP_BUILD) setUpdLock(updInfo.min, 'site');
+  updRender();
+}
+// что предложить полоской: новый выпуск приложения или новый код скрипта таблицы
+function updBarKind() {
+  if (updLock) return '';
+  if (updInfo && updInfo.build > APP_BUILD) return 'app';
+  if (googleReady() && syncState.lastSyncAt && (syncState.scriptV || 1) < SHEETS_SCRIPT_VERSION) {
+    if ((syncState.scriptLv || 0) >= 1) return 'script';
+    if (!OC_MOBILE) return 'script-manual'; // загрузчик вставляют один раз, на компьютере
+  }
+  return '';
+}
+const updLaterId = kind => kind + ':' + (kind === 'app' ? updInfo.build : SHEETS_SCRIPT_VERSION);
+function updLater(kind) {
+  try { localStorage.setItem(UPD_LATER_KEY, JSON.stringify({ id: updLaterId(kind), until: Date.now() + 12 * 3600000 })); } catch (e) {}
+}
+function updSnoozed(kind) {
+  try { const s = JSON.parse(localStorage.getItem(UPD_LATER_KEY) || 'null'); return !!s && s.id === updLaterId(kind) && s.until > Date.now(); } catch (e) { return false; }
+}
+function updBarHtml(kind) {
+  const t = {
+    app: ['Вышла новая версия', 'Обновление займёт пару секунд, данные останутся на месте', 'Обновить'],
+    script: ['Обновите скрипт Google Таблицы', 'Новая версия скачается сама, адрес таблицы не изменится', updBusy ? 'Обновляю…' : 'Обновить скрипт'],
+    'script-manual': ['Скрипт таблицы нужно обновить вручную', 'Один раз — дальше он будет обновляться сам, кнопкой', 'Как обновить']
+  }[kind];
+  return `<span class="upd-ic">${ic('refresh')}</span>
+    <div class="upd-txt"><b>${t[0]}</b><small>${t[1]}</small></div>
+    <div class="upd-act"><button type="button" class="upd-later" data-upd="later">Позже</button><button type="button" class="upd-go" data-upd="${kind}" ${updBusy ? 'disabled' : ''}>${t[2]}</button></div>`;
+}
+function updLockHtml() {
+  const why = {
+    cloud: `Другое устройство уже работает на новой версии и сохранило ${yaMode() ? 'на Яндекс Диске' : 'в Google Таблице'} данные в новом виде. Эта версия могла бы их испортить, поэтому изменения отсюда не сохраняются и не отправляются.`,
+    local: 'На этом устройстве уже работала более новая версия приложения. Эта версия могла бы испортить её данные, поэтому ничего не сохраняет.',
+    site: 'Вышла важная версия приложения. Пока устройство не обновится, изменения отсюда не сохраняются и не отправляются.'
+  }[updLock.why] || '';
+  return `<div class="upd-lock-in">
+    <span class="upd-brand">${onbMark()}<b>${esc(companyName())}</b></span>
+    <h1 id="updLockT">Нужно обновить приложение</h1>
+    <p>${why}</p>
+    <dl class="upd-vers"><div><dt>На этом устройстве</dt><dd>выпуск ${APP_BUILD}</dd></div><div><dt>Нужен</dt><dd>выпуск ${updLock.need} или новее</dd></div></dl>
+    <button type="button" class="upd-lock-go" data-upd="app" ${updBusy ? 'disabled' : ''}>${ic('refresh')} ${updBusy ? 'Обновляю…' : 'Обновить'}</button>
+    <small class="upd-note" id="updNote">Данные на месте — обновление их не трогает.</small>
+  </div>`;
+}
+// под экраном «Нужно обновить» всё остальное недоступно (Tab и экранный диктор туда не попадают)
+let updInertObs = null;
+function updInert(lock) {
+  const mark = () => [...document.body.children].forEach(el => { if (el !== lock && el.id !== 'toast' && el.tagName !== 'SCRIPT' && !el.inert) { el.inert = true; el.dataset.updInert = '1'; } });
+  if (lock) {
+    mark();
+    if (!updInertObs) { updInertObs = new MutationObserver(mark); updInertObs.observe(document.body, { childList: true }); }
+  } else {
+    if (updInertObs) { updInertObs.disconnect(); updInertObs = null; }
+    document.querySelectorAll('body > [data-upd-inert]').forEach(el => { el.inert = false; delete el.dataset.updInert; });
+  }
+}
+function updRender() {
+  if (!document.body) return;
+  let lock = document.getElementById('updLock');
+  if (updLock) {
+    const first = !lock;
+    if (first) {
+      lock = document.createElement('div');
+      lock.id = 'updLock'; lock.className = 'upd-lock'; lock.setAttribute('role', 'alertdialog'); lock.setAttribute('aria-modal', 'true'); lock.setAttribute('aria-labelledby', 'updLockT');
+      lock.addEventListener('click', updClick);
+      document.body.appendChild(lock);
+      document.body.classList.add('upd-locked');
+    }
+    lock.innerHTML = updLockHtml();
+    updInert(lock);
+    if (first) setTimeout(() => { const b = lock.querySelector('button'); if (b) b.focus(); }, 60);
+  } else if (lock) { lock.remove(); document.body.classList.remove('upd-locked'); updInert(null); }
+  const kind = updBarKind(), show = kind && !updSnoozed(kind);
+  let bar = document.getElementById('updBar');
+  if (!show) {
+    if (bar && !bar.classList.contains('out')) { bar.classList.add('out'); setTimeout(() => bar.remove(), 240); }
+    return;
+  }
+  if (bar && (bar.classList.contains('out') || bar.dataset.kind !== kind)) { bar.remove(); bar = null; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'updBar'; bar.className = 'upd-bar' + (OC_MOBILE ? ' m' : ''); bar.setAttribute('role', 'status'); bar.dataset.kind = kind;
+    bar.addEventListener('click', updClick);
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML = updBarHtml(kind);
+}
+function updClick(e) {
+  const b = e.target.closest('[data-upd]');
+  if (!b || b.disabled) return;
+  const a = b.dataset.upd;
+  if (a === 'later') { updLater(updBarKind()); updRender(); }
+  else if (a === 'app') updApply();
+  else if (a === 'script') scriptUpdate();
+  else if (a === 'script-manual') { updLater(a); updRender(); ui.setPageNext = 'sync'; navigate('settings'); }
+}
+/* новая версия: страница открывается заново с адресом, которого нет в кэше браузера, — придут свежие файлы */
+async function updApply() {
+  if (navigator.onLine === false) {
+    const n = document.getElementById('updNote');
+    if (n) n.textContent = 'Нет интернета — подключитесь и нажмите ещё раз.'; else toast('Нет интернета — подключитесь и нажмите ещё раз');
+    return;
+  }
+  updBusy = true; updRender();
+  try { const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (reg) await reg.update(); } catch (e) {}
+  const u = new URL(location.href);
+  u.searchParams.set('u', Date.now().toString(36));
+  location.replace(u.href);
+}
+async function scriptUpdate() {
+  if (updBusy) return;
+  updBusy = true; updRender();
+  try {
+    const r = await callCloud({ action: 'script-update', codeUrl: scriptCodeUrl() });
+    if (!r.ok) throw new Error(r.error || 'ошибка скрипта');
+    if (r.v) syncState.scriptV = r.v;
+    writeSyncState();
+    toast(r.same ? 'Скрипт таблицы уже последней версии' : `Скрипт таблицы обновлён до версии ${r.v}`);
+  } catch (e) { toast('Не удалось обновить скрипт: ' + ((e && e.message) || 'ошибка')); }
+  updBusy = false;
+  updRender();
+  if (!OC_MOBILE && route === 'settings') render();
+}
+// после обновления убираем из адреса метку ?u=
+try { const u = new URL(location.href); if (u.searchParams.has('u')) { u.searchParams.delete('u'); history.replaceState(history.state, '', u.href); } } catch (e) {}
+
 /* ---------- Запуск ---------- */
 /* Телефонное приложение (mobile.html, флаг ставит mobile-boot.js) подключает этот файл ради данных, расчётов
    и синхронизации, а экран, PIN и обучение рисует само. Поэтому при OC_MOBILE свой интерфейс здесь не запускается;
@@ -13939,6 +14530,11 @@ if (!OC_MOBILE) {
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
 }
+// обновления: при запуске, раз в 15 минут и при возвращении в приложение (не чаще раза в 5 минут)
+updRender();
+setTimeout(() => checkUpdate(true), 2500);
+setInterval(() => { if (!document.hidden) checkUpdate(false); }, 15 * 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(false); });
 if (!OC_MOBILE && data.settings.pinHash) lockApp();
 if (!OC_MOBILE && corruptNotice) toast('Данные были повреждены — копия сохранена, приложение запущено с чистого листа');
 // синхронизация с Google Таблицей: при запуске и раз в полторы минуты, пока приложение на экране и окна закрыты

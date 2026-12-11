@@ -1,0 +1,102 @@
+/* Обновления: полоска «Вышла новая версия» и экран «Нужно обновить» (рисует app.js, раздел «Обновления»).
+   Общий файл для компьютера (index.html) и телефона (mobile.html): цвета берутся из переменных того приложения,
+   где он открыт, — у компьютера --blue/--card/--ink, у телефона --m-accent/--m-plate/--m-ink. */
+.upd-bar, .upd-lock {
+  --u-accent: var(--blue, var(--m-accent, #4969e9));
+  --u-card: var(--card, var(--m-plate, #fff));
+  --u-ink: var(--ink, var(--m-ink, #172133));
+  --u-soft: var(--soft-ink, var(--m-ink-2, #566277));
+  --u-line: var(--border, var(--m-hair, #0000001a));
+  --u-display: var(--display, var(--m-display, Unbounded, Onest, system-ui, sans-serif));
+  --u-ease: cubic-bezier(.16, 1, .3, 1);
+  font-family: var(--m-font, Onest, system-ui, -apple-system, 'Segoe UI', sans-serif);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ----- полоска: в правом нижнем углу, на телефоне — над нижним меню ----- */
+.upd-bar {
+  position: fixed; z-index: 80; right: 20px; bottom: 20px; width: min(392px, calc(100vw - 32px));
+  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 4px 12px;
+  padding: 14px 14px 12px 16px; border-radius: 14px;
+  background: var(--u-card); color: var(--u-ink);
+  border: 1px solid var(--u-line);
+  box-shadow: 0 14px 36px -12px #0b12264d, 0 2px 6px -2px #0b12261f;
+  animation: updIn .32s var(--u-ease) both;
+}
+.upd-bar.out { animation: updOut .22s ease-in both; pointer-events: none; }
+@keyframes updIn { from { opacity: 0; transform: translate3d(0, 12px, 0); } }
+@keyframes updOut { to { opacity: 0; transform: translate3d(0, 8px, 0); } }
+.upd-ic { width: 20px; height: 20px; color: var(--u-accent); align-self: start; margin-top: 1px; }
+.upd-ic svg, .upd-ic .ic { width: 20px; height: 20px; display: block; }
+.upd-txt { min-width: 0; }
+.upd-txt b { display: block; font-size: 14px; font-weight: 600; line-height: 1.3; }
+.upd-txt small { display: block; margin-top: 2px; font-size: 12.5px; line-height: 1.4; color: var(--u-soft); }
+.upd-act { grid-column: 2; display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.upd-act button {
+  min-height: 34px; padding: 0 14px; border-radius: 9px; border: 0; cursor: pointer;
+  font-family: inherit; font-size: 13px; font-weight: 600; line-height: 1;
+  transition: transform .12s ease-out, opacity .15s, background-color .15s;
+}
+.upd-act button:active { transform: scale(.97); }
+.upd-later { background: transparent; color: var(--u-soft); }
+.upd-later:hover { color: var(--u-ink); }
+.upd-go { background: var(--u-accent); color: #fff; }
+.upd-go:hover { opacity: .92; }
+.upd-act button:disabled { opacity: .6; cursor: default; transform: none; }
+.upd-act button:focus-visible, .upd-lock-go:focus-visible { outline: 2px solid var(--u-accent); outline-offset: 2px; }
+.upd-bar.m {
+  left: 12px; right: 12px; width: auto; max-width: 560px; margin: 0 auto;
+  bottom: calc(var(--m-nav, 64px) + 20px + var(--m-bottom, env(safe-area-inset-bottom, 0px)));
+  border-radius: var(--m-r-lg, 18px); border-color: transparent; box-shadow: var(--m-shadow, 0 8px 22px -8px #0b122666), 0 0 0 1px var(--m-hair, #0000001a);
+}
+.upd-bar.m .upd-act button { min-height: 40px; border-radius: 12px; padding: 0 16px; font-size: 14px; }
+/* приложение сотрудника на iPad: кнопки под палец */
+.upd-bar.w { width: min(440px, calc(100vw - 32px)); padding: 16px 16px 14px 18px; }
+.upd-bar.w .upd-txt b { font-size: 15px; }
+.upd-bar.w .upd-act button { min-height: 44px; padding: 0 18px; border-radius: 11px; font-size: 14px; }
+@media (max-width: 640px) { .upd-bar:not(.m) { right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); } }
+
+/* ----- экран «Нужно обновить»: во весь экран, в цвете оформления, как приветствие ----- */
+body.upd-locked { overflow: hidden; }
+.upd-lock {
+  position: fixed; inset: 0; z-index: 1000; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; padding: calc(env(safe-area-inset-top, 0px) + 24px) 20px calc(env(safe-area-inset-bottom, 0px) + 24px);
+  color: #fff; background: var(--u-accent);
+  animation: updFade .3s ease-out both;
+}
+@supports (background: color-mix(in srgb, red 10%, white)) {
+  .upd-lock { background: linear-gradient(135deg, var(--u-accent) 0%, color-mix(in srgb, var(--u-accent) 68%, #fff) 100%); }
+  [data-theme="dark"] .upd-lock { background: linear-gradient(160deg, var(--u-accent) 0%, color-mix(in srgb, var(--u-accent) 45%, #000) 55%, #000 100%); }
+}
+@keyframes updFade { from { opacity: 0; } }
+.upd-lock-in { width: min(520px, 100%); margin: auto; display: flex; flex-direction: column; align-items: flex-start; }
+.upd-lock-in > * { animation: updRise .5s var(--u-ease) both; }
+.upd-lock-in > :nth-child(2) { animation-delay: 50ms; } .upd-lock-in > :nth-child(3) { animation-delay: 90ms; }
+.upd-lock-in > :nth-child(4) { animation-delay: 130ms; } .upd-lock-in > :nth-child(n+5) { animation-delay: 170ms; }
+@keyframes updRise { from { opacity: 0; transform: translate3d(0, 12px, 0); } }
+.upd-brand { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; }
+.upd-brand .onb-mark { flex: none; width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; overflow: hidden; background: #fff; color: var(--u-accent); font: 700 16px/1 var(--u-display); }
+.upd-brand .onb-mark img { width: 100%; height: 100%; object-fit: cover; }
+.upd-lock h1 { margin: 32px 0 0; font: 600 clamp(26px, 6vw, 38px)/1.18 var(--u-display); letter-spacing: -.3px; text-wrap: balance; }
+.upd-lock p { margin: 12px 0 0; font-size: 15px; line-height: 1.55; color: #ffffffd9; max-width: 470px; }
+.upd-vers { align-self: stretch; margin: 24px 0 0; display: grid; grid-template-columns: 1fr 1fr; border-radius: 12px; background: #ffffff1f; border: 1px solid #ffffff2b; }
+.upd-vers div { padding: 12px 14px; }
+.upd-vers div + div { border-left: 1px solid #ffffff2b; }
+.upd-vers dt { font-size: 12px; color: #ffffffb8; }
+.upd-vers dd { margin: 3px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.upd-lock-go {
+  align-self: stretch; margin-top: 20px; min-height: 50px; border: 0; border-radius: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  background: #fff; color: var(--u-accent); font-family: inherit; font-size: 15px; font-weight: 600; line-height: 1;
+  transition: transform .12s ease-out, opacity .15s;
+}
+.upd-lock-go:active { transform: scale(.98); }
+.upd-lock-go:disabled { opacity: .75; cursor: default; }
+.upd-lock-go svg, .upd-lock-go .ic { width: 18px; height: 18px; }
+.upd-note { margin-top: 12px; align-self: center; font-size: 12.5px; color: #ffffffc7; text-align: center; }
+.upd-lock-go:focus-visible { outline-color: #fff; }
+@media (max-width: 420px) { .upd-vers { grid-template-columns: 1fr; } .upd-vers div + div { border-left: 0; border-top: 1px solid #ffffff2b; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .upd-bar, .upd-bar.out, .upd-lock, .upd-lock-in > * { animation: none; }
+}

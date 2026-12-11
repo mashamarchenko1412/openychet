@@ -12,6 +12,7 @@
 
 const KEY = 'ocw';
 const SCRIPT_NEEDED = 16; // версия кода таблицы, с которой работает это приложение
+const WORKER_BUILD = 1; // номер выпуска — тот же, что APP_BUILD в app.js (сверяет «Выпуск обновлений/release.js»); скрипт таблицы не примет выпуск ниже W_MIN_BUILD
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const plural = (n, f) => { const a = Math.abs(n) % 100, b = a % 10; return n + ' ' + (a > 10 && a < 20 ? f[2] : b > 1 && b < 5 ? f[1] : b === 1 ? f[0] : f[2]); };
@@ -27,13 +28,28 @@ let store = (() => { try { return JSON.parse(localStorage.getItem(KEY) || '{}') 
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {} };
 
 // адрес таблицы приходит в ссылке от руководителя: worker.html#u=…
+const urlFrom = text => {
+  const m = String(text).match(/[#&]u=([^&\s]+)/);
+  if (!m) return '';
+  try { const u = decodeURIComponent(m[1]); return GAS_URL.test(u) ? u : ''; } catch (e) { return ''; } // ссылку скопировали не целиком
+};
+// подключить таблицу; набранное в прежней поступление откладываем — вернётся вместе с ней
+function useTable(u) {
+  const parked = Object.assign({}, store.parked);
+  if (store.url && !store.demo && Array.isArray(store.basket) && store.basket.length) parked[store.url] = store.basket;
+  const basket = parked[u];
+  delete parked[u];
+  store = { url: u, theme: store.theme, accent: store.accent, shape: store.shape, buildView: store.buildView, timer: store.timer, basket, parked };
+  keep();
+}
+let linkUrl = '', linkBad = false; // ссылка ведёт в другую таблицу — спросим, когда экран нарисован (askLink)
 (() => {
-  const m = location.hash.match(/[#&]u=([^&]+)/);
-  if (m) {
-    const u = decodeURIComponent(m[1]);
-    if (GAS_URL.test(u)) { if (u !== store.url) { store = { url: u, theme: store.theme, accent: store.accent, shape: store.shape, buildView: store.buildView, timer: store.timer }; keep(); } }
-    history.replaceState(null, '', location.pathname);
-  }
+  if (!/[#&]u=/.test(location.hash)) return;
+  const u = urlFrom(location.hash);
+  history.replaceState(null, '', location.pathname);
+  if (!u) linkBad = true;
+  else if (!store.url) useTable(u);
+  else if (u !== store.url) linkUrl = u;
 })();
 
 const newReceive = () => ({ step: 'root', cat: '', path: [], q: '', item: null, back: 'cat', pad: '', manual: '', saveFav: false, sim: null, editIdx: null, fix: null, fresh: false });
@@ -58,6 +74,19 @@ function confirmBox(text, ok, no = 'Отмена') {
   });
 }
 
+/* Ссылка с другой таблицей: молча не переключаемся — по чужой ссылке сотрудник ввёл бы логин и пароль не туда. */
+async function askLink() {
+  if (linkBad) return toast('Ссылка не подходит — попросите у руководителя новую');
+  if (!linkUrl) return;
+  const parked = ui.basket.length && !store.demo ? '\n\nНабранное поступление сохранится: оно вернётся, когда вы снова подключите прежнюю таблицу.' : '';
+  const answer = confirmBox('Эта ссылка подключит приложение к другой таблице, и входить нужно будет в неё. Подключайте другую, только если ссылку дал руководитель.' + parked, 'Оставить прежнюю', 'Подключить другую');
+  const b = document.querySelector('#dialogRoot [data-dlg="1"]');
+  if (b) b.focus();
+  if (await answer) return;
+  useTable(linkUrl);
+  location.reload();
+}
+
 /* тема, цвет и форма плиток выбираются в настройках на этом устройстве; по умолчанию — как в системе, как в главном приложении и скруглённые */
 const ACCENTS = [['#4969e9', 'Синий'], ['#6c5ce7', 'Индиго'], ['#0e9aa7', 'Бирюзовый'], ['#1aa276', 'Зелёный'], ['#d9730d', 'Оранжевый'], ['#e0508b', 'Розовый'], ['#e5484d', 'Красный'], ['#3b4252', 'Графит']];
 const isHex = v => /^#[0-9a-f]{6}$/i.test(v || '');
@@ -79,10 +108,11 @@ async function api(action, body) {
   if (!store.url) throw new Error('нет адреса — откройте приложение по ссылке от руководителя');
   const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 30000);
   try {
-    const res = await fetch(store.url, { method: 'POST', body: JSON.stringify(Object.assign({ action, token: store.token || '', now: localNow() }, body || {})), signal: ctrl.signal, redirect: 'follow', cache: 'no-store' });
+    const res = await fetch(store.url, { method: 'POST', body: JSON.stringify(Object.assign({ action, token: store.token || '', now: localNow(), build: WORKER_BUILD }, body || {})), signal: ctrl.signal, redirect: 'follow', cache: 'no-store' });
     if (!res.ok) throw new Error('сервер ответил ' + res.status);
     let j;
     try { j = await res.json(); } catch (e) { throw new Error('ответил не скрипт таблицы — проверьте ссылку'); }
+    if (j.update) { wUpd.lock = true; wUpdRender(); throw new Error(j.error || 'приложение устарело — обновите его'); }
     if (j.error === 'auth') { store.token = ''; keep(); state = null; render(); throw new Error('вход больше не действует — войдите снова'); }
     if (j.error === 'action' || j.error === 'key') throw new Error('руководителю нужно обновить код скрипта в Google Таблице');
     if (j.error === 'busy') throw new Error('таблица сейчас занята — повторите через минуту');
@@ -990,7 +1020,7 @@ function render() {
 /* ---------- действия ---------- */
 async function doLogin() {
   if ($('wkUrl')) {
-    const m = $('wkUrl').value.trim().match(/[#&]u=([^&\s]+)/), u = m ? decodeURIComponent(m[1]) : $('wkUrl').value.trim();
+    const raw = $('wkUrl').value.trim(), u = urlFrom(raw) || raw;
     if (!GAS_URL.test(u)) return toast('Ссылка не подходит — попросите у руководителя ссылку на приложение');
     store.url = u;
   }
@@ -1415,6 +1445,75 @@ setInterval(() => { if (document.visibilityState === 'visible') refresh(true); }
 // обратная связь: что приложение сообщает о себе вместе с сообщением разработчику
 if (window.OCFeedback) OCFeedback.context = () => ({ app: 'worker', company: state ? state.company : '', who: state ? [state.me.name, state.me.role].filter(Boolean).join(', ') : '', screen: !state ? 'вход' : ui.view === 'home' ? 'главный экран' : titleOf() });
 
+/* ---------- Обновления: как в главном приложении (app.js, «Обновления»), оформление — update.css ----------
+   Новый выпуск — полоска «Вышла новая версия»; выпуск ниже обязательного (version.json → min) или ответ таблицы
+   «приложение устарело» — экран «Нужно обновить» поверх всего */
+const wUpd = { info: null, lock: false, busy: false, at: 0, later: 0 };
+const UPD_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/></svg>';
+async function wCheckUpdate(force) {
+  if (location.protocol === 'file:' || store.demo || (!force && Date.now() - wUpd.at < 5 * 60000)) return;
+  wUpd.at = Date.now();
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const j = await r.json();
+    wUpd.info = { build: Math.floor(+j.build) || 0, min: Math.floor(+j.min) || 0 };
+  } catch (e) { return; }
+  if (wUpd.info.min > WORKER_BUILD) wUpd.lock = true;
+  wUpdRender();
+}
+function wUpdRender() {
+  let lock = $('updLock');
+  if (wUpd.lock) {
+    const company = (state && state.company) || 'OPEN Computers';
+    const first = !lock;
+    if (!lock) {
+      lock = document.createElement('div');
+      lock.id = 'updLock'; lock.className = 'upd-lock'; lock.setAttribute('role', 'alertdialog'); lock.setAttribute('aria-modal', 'true'); lock.setAttribute('aria-labelledby', 'updLockT');
+      lock.addEventListener('click', wUpdClick);
+      document.body.appendChild(lock);
+      document.body.classList.add('upd-locked');
+    }
+    lock.innerHTML = `<div class="upd-lock-in">
+      <span class="upd-brand"><span class="onb-mark">${esc(company[0].toUpperCase())}</span><b>${esc(company)}</b></span>
+      <h1 id="updLockT">Нужно обновить приложение</h1>
+      <p>Вышла новая версия приложения сотрудника. Пока iPad не обновится, отметки отсюда не отправляются — так ничего не потеряется и не перепутается.</p>
+      <button type="button" class="upd-lock-go" data-upd="go" ${wUpd.busy ? 'disabled' : ''}>${UPD_SVG} ${wUpd.busy ? 'Обновляю…' : 'Обновить'}</button>
+      <small class="upd-note" id="updNote">Вход и записи на месте — обновление их не трогает.</small>
+    </div>`;
+    // под экраном «Нужно обновить» всё остальное недоступно (Tab туда не попадает)
+    [...document.body.children].forEach(el => { if (el !== lock && el.id !== 'toast' && el.tagName !== 'SCRIPT') el.inert = true; });
+    if (first) setTimeout(() => { const b = lock.querySelector('button'); if (b) b.focus(); }, 60);
+  } else if (lock) { lock.remove(); document.body.classList.remove('upd-locked'); [...document.body.children].forEach(el => { el.inert = false; }); }
+  const show = !wUpd.lock && wUpd.info && wUpd.info.build > WORKER_BUILD && wUpd.later !== wUpd.info.build;
+  let bar = $('updBar');
+  if (!show) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'updBar'; bar.className = 'upd-bar w'; bar.setAttribute('role', 'status');
+    bar.addEventListener('click', wUpdClick);
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML = `<span class="upd-ic">${UPD_SVG}</span>
+    <div class="upd-txt"><b>Вышла новая версия</b><small>Обновление займёт пару секунд, вход и записи останутся</small></div>
+    <div class="upd-act"><button type="button" class="upd-later" data-upd="later">Позже</button><button type="button" class="upd-go" data-upd="go" ${wUpd.busy ? 'disabled' : ''}>${wUpd.busy ? 'Обновляю…' : 'Обновить'}</button></div>`;
+}
+function wUpdClick(e) {
+  const b = e.target.closest('[data-upd]');
+  if (!b || b.disabled) return;
+  if (b.dataset.upd === 'later') { wUpd.later = wUpd.info ? wUpd.info.build : 0; wUpdRender(); return; }
+  if (navigator.onLine === false) { const n = $('updNote'); if (n) n.textContent = 'Нет интернета — подключитесь и нажмите ещё раз.'; else toast('Нет интернета — подключитесь и нажмите ещё раз'); return; }
+  wUpd.busy = true; wUpdRender();
+  const u = new URL(location.href);
+  u.searchParams.set('u', Date.now().toString(36));
+  location.replace(u.href);
+}
+try { const u = new URL(location.href); if (u.searchParams.has('u')) { u.searchParams.delete('u'); history.replaceState(null, '', u.href); } } catch (e) {}
+setTimeout(() => wCheckUpdate(true), 2500);
+setInterval(() => { if (document.visibilityState === 'visible') wCheckUpdate(false); }, 15 * 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wCheckUpdate(false); });
+
 applyTheme();
 render();
 refresh(true);
+askLink();

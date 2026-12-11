@@ -13,7 +13,7 @@
      а приложение спросит, какие данные оставить.
    SHEETS_SCRIPT_VERSION должен совпадать с VERSION в коде ниже: по нему приложение понимает,
    что пользователь ещё не обновил скрипт, и подсказывает это в настройках. */
-const SHEETS_SCRIPT_VERSION = 16;
+const SHEETS_SCRIPT_VERSION = 21;
 const SHEETS_SCRIPT = String.raw`/* OPEN Computers — синхронизация приложения с этой Google Таблицей.
    Ничего здесь не меняйте. Ключ ниже должен совпадать с ключом в приложении
    (Настройки → Google Таблица). Все листы, кроме скрытого «_data», приложение
@@ -21,25 +21,106 @@ const SHEETS_SCRIPT = String.raw`/* OPEN Computers — синхронизаци�
    Яндекс Маркет, Ozon, Wildberries и Авито подключаются через меню таблицы «OPEN Computers» (на компьютере):
    токены и ключи хранятся только в свойствах этого скрипта и в приложение не передаются. */
 var KEY = '__KEY__';
-var VERSION = 17;
+var VERSION = 21;
+/* обновления. Код запускает загрузчик (SHEETS_LOADER ниже): он передаёт KEY и LOADER. Приложение присылает номер
+   своего выпуска (appBuild) и с какого выпуска понятны его данные (needBuild): более старое приложение данные
+   не отправит — иначе оно затёрло бы поля, которых не знает. Сотрудник — так же, по W_MIN_BUILD */
+var W_MIN_BUILD = 1;
+var OLD_APP = 'Приложение на этом устройстве устарело — обновите его: кнопка «Обновить» или закройте и откройте приложение заново. Данные не отправлены, чтобы не затереть более новые.';
+var OLD_WORKER = 'Приложение сотрудника устарело — обновите его: кнопка «Обновить» или закройте и откройте приложение заново.';
 /* Ключ синхронизации. Если код вставлен из приложения, ключ вписан выше. У копии таблицы-шаблона его нет:
    тогда ключ запоминается при первом подключении приложения (адрес веб-приложения знает только владелец),
-   а сбросить его можно в меню «OPEN Computers». */
+   а сбросить его можно в меню «OPEN Computers».
+   Ключ можно сменить из приложения (key-rotate): новый лежит в свойстве syncKey. Если ключ вписан в код, рядом в
+   syncKeyFor — какой именно вписанный ключ он заменил: вставили код заново с другим ключом — действует вписанный,
+   так что владелец таблицы всегда может вернуть себе доступ. То же правило — в загрузчике (ldKeyNow_). */
+function keyNow() {
+  var props = PropertiesService.getScriptProperties(), saved = props.getProperty('syncKey') || '';
+  if (KEY === '__' + 'KEY__') return saved;
+  return saved && props.getProperty('syncKeyFor') === KEY ? saved : KEY;
+}
 function keyOk(k) {
   k = String(k || '');
   if (!/^[A-Za-z0-9_-]{16,80}$/.test(k)) return false;
-  if (KEY !== '__' + 'KEY__') return k === KEY;
-  var props = PropertiesService.getScriptProperties(), saved = props.getProperty('syncKey');
-  if (saved) return k === saved;
-  props.setProperty('syncKey', k);
+  var now = keyNow();
+  if (now) return k === now;
+  PropertiesService.getScriptProperties().setProperty('syncKey', k);
   return true;
+}
+/* смена ключа: старый перестаёт действовать сразу и везде. Зовётся только с действующим ключом и под замком */
+function keyRotate(nk) {
+  var props = PropertiesService.getScriptProperties();
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(nk)) return { ok: false, error: 'новый ключ не подошёл' };
+  if (KEY !== '__' + 'KEY__') {
+    // загрузчик первой версии сверяет ключ только с вписанным: старый ключ остался бы рабочим для обновления скрипта
+    if (typeof LOADER !== 'undefined' && LOADER && !(LOADER.v >= 2)) return { ok: false, paste: true, error: 'сначала вставьте код скрипта в таблицу заново' };
+    props.setProperty('syncKey', nk); // порядок важен: если прервётся здесь, действует прежний ключ
+    props.setProperty('syncKeyFor', KEY);
+  } else props.setProperty('syncKey', nk);
+  props.deleteProperty('pair');
+  return { ok: true };
+}
+/* Одноразовый код подключения телефона: приложение на компьютере просит его своим ключом (pair-new), телефон меняет
+   на ключ (pair-take). Живёт 10 минут, срабатывает один раз, после 10 неверных попыток гаснет; новый код отменяет
+   прежний. В свойствах лежит только отпечаток кода. */
+var PAIR_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', PAIR_LEN = 16, PAIR_SEC = 600, PAIR_TRIES = 10;
+function pairHash(code) { return hexOf(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, 'pair:' + code, Utilities.Charset.UTF_8)); }
+function pairNew() {
+  var b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid() + Date.now()), code = '';
+  for (var i = 0; i < PAIR_LEN; i++) code += PAIR_ABC.charAt((b[i] + 256) % 32);
+  PropertiesService.getScriptProperties().setProperty('pair', JSON.stringify({ h: pairHash(code), exp: Date.now() + PAIR_SEC * 1000, n: 0 }));
+  return { ok: true, code: code, sec: PAIR_SEC };
+}
+function pairTake(raw) {
+  var no = function (why, text) { return { ok: false, pair: why, error: text }; };
+  var none = 'Этот код больше не действует. Создайте новый на компьютере.';
+  var props = PropertiesService.getScriptProperties(), code = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!props.getProperty('pair')) return no('none', none);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return no('busy', 'Таблица занята. Попробуйте ещё раз через несколько секунд.');
+  try {
+    var st = null;
+    try { st = JSON.parse(props.getProperty('pair') || 'null'); } catch (err) { st = null; }
+    if (!st || !st.h) return no('none', none);
+    if (!(Date.now() < st.exp)) { props.deleteProperty('pair'); return no('expired', 'Прошло больше 10 минут, и код перестал действовать. Создайте новый на компьютере.'); }
+    if (code.length !== PAIR_LEN || pairHash(code) !== st.h) {
+      st.n = (+st.n || 0) + 1;
+      if (st.n >= PAIR_TRIES) { props.deleteProperty('pair'); return no('none', 'Слишком много неверных попыток, код погашен. Создайте новый на компьютере.'); }
+      props.setProperty('pair', JSON.stringify(st));
+      return no('wrong', 'Код не подошёл. Возможно, на компьютере уже создали новый.');
+    }
+    if (st.used) return no('used', 'Этот код уже использован. Если подключались не вы, смените ключ на компьютере: Настройки → Синхронизация → «Сменить ключ».');
+    var key = keyNow();
+    if (!key) return no('none', none);
+    st.used = 1; // сначала гасим код, потом отдаём ключ
+    props.setProperty('pair', JSON.stringify(st));
+    return { ok: true, key: key };
+  } finally { lock.releaseLock(); }
 }
 function resetKey() {
   var ui = SpreadsheetApp.getUi();
   if (KEY !== '__' + 'KEY__') { ui.alert('Ключ вписан в код скрипта. Чтобы сменить его, вставьте код заново из приложения: Настройки → Синхронизация → «Код скрипта для таблицы».'); return; }
-  if (ui.alert('Сбросить ключ приложения?', 'Таблица примет ключ того устройства, которое подключится первым. Делайте это, только если потеряли ключ: на остальных устройствах потом укажите тот же ключ.', ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
+  if (ui.alert('Сбросить ключ приложения?', 'Таблица примет ключ того устройства, которое подключится первым. Делайте это, только если потеряли ключ: остальные устройства потом подключите заново.', ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
   PropertiesService.getScriptProperties().deleteProperty('syncKey');
+  PropertiesService.getScriptProperties().deleteProperty('pair');
   ui.alert('Ключ сброшен. Откройте приложение и нажмите «Синхронизировать сейчас».');
+}
+/* требование версии приложения (needBuild) может поднять только устройство с ключом; если его подняли по ошибке
+   и все устройства видят «Нужно обновить приложение», владелец снимает требование здесь */
+function resetNeedBuild() {
+  var ui = SpreadsheetApp.getUi(), props = PropertiesService.getScriptProperties();
+  var cur = +props.getProperty('needBuild') || 0, dataNeed = 0, data = null;
+  try { data = readData(); dataNeed = (data && Math.floor(+data.needBuild)) || 0; } catch (e) { data = null; }
+  var need = Math.max(cur, dataNeed);
+  if (!need) { ui.alert('Требования версии приложения нет — сбрасывать нечего.'); return; }
+  if (ui.alert('Сбросить требование версии приложения?', 'Сейчас таблица принимает данные только от приложения выпуска ' + need + ' или новее. Сбрасывайте, только если все ваши устройства показывают «Нужно обновить приложение», хотя обновлять нечего. Если на каком-то устройстве действительно новая версия, сначала обновите остальные.', ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    props.deleteProperty('needBuild');
+    if (data && dataNeed) { delete data.needBuild; writeData(JSON.stringify(data)); }
+  } finally { lock.releaseLock(); }
+  ui.alert('Требование сброшено. На устройствах нажмите «Синхронизировать сейчас» или перезапустите приложение.');
 }
 var DATA_SHEET = '_data';
 var CHUNK = 40000;
@@ -79,14 +160,19 @@ function doPost(e) {
   try { req = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: 'bad-request' }); }
   // приложение сотрудника: свой вход по логину и паролю, без ключа синхронизации
   if (req && /^w-/.test(String(req.action || ''))) return workerApi(req);
+  if (req && req.action === 'pair-take') return out(pairTake(req.code)); // телефон подключается: вместо ключа — одноразовый код
   if (!req || !keyOk(req.key)) return out({ ok: false, error: 'key' });
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) return out({ ok: false, error: 'busy' });
   try {
+    if (!keyOk(req.key)) return out({ ok: false, error: 'key' }); // пока ждали замка, ключ могли сменить
+    if (req.action === 'pair-new') return out(pairNew());
+    if (req.action === 'key-rotate') return out(req.newKey === req.key ? { ok: true } : keyRotate(String(req.newKey || '')));
     var props = PropertiesService.getScriptProperties();
     var meta = JSON.parse(props.getProperty('meta') || '{"rev":0}');
+    var needBuild = +props.getProperty('needBuild') || 0;
     if (req.action === 'pull') {
-      var res = { ok: true, rev: meta.rev, updatedAt: meta.updatedAt || '', device: meta.device || '', market: marketInfo(), ozon: ozonInfo(), wb: wbInfo(), avito: avitoInfo(), kassa: kassaInfo() };
+      var res = { ok: true, rev: meta.rev, updatedAt: meta.updatedAt || '', device: meta.device || '', needBuild: needBuild, market: marketInfo(), ozon: ozonInfo(), wb: wbInfo(), avito: avitoInfo(), kassa: kassaInfo() };
       if (meta.rev && req.rev !== meta.rev) res.data = readData();
       return out(res);
     }
@@ -132,6 +218,8 @@ function doPost(e) {
       return out({ ok: true, found: an, rev: ma.rev, avito: avitoInfo() });
     }
     if (req.action === 'push') {
+      if ((Math.floor(+req.appBuild) || 0) < needBuild) return out({ ok: false, update: true, needBuild: needBuild, error: OLD_APP });
+      var reqNeed = Math.floor(+req.needBuild) || 0;
       // После последней синхронизации устройства данные менял только сам скрипт (статусы заказов Маркета и Ozon)?
       // Тогда это не конфликт: принимаем данные устройства и заново накладываем на них заказы.
       var mergeMarket = false;
@@ -140,6 +228,8 @@ function doPost(e) {
         else return out({ ok: false, conflict: true, rev: meta.rev, updatedAt: meta.updatedAt || '', device: meta.device || '' });
       }
       writeData(JSON.stringify(req.data || {}));
+      // требовать можно не больше собственного выпуска устройства (настоящее приложение больше и не просит)
+      if (reqNeed > needBuild && reqNeed <= Math.floor(+req.appBuild) && reqNeed <= 100000) props.setProperty('needBuild', String(reqNeed));
       var next = { rev: meta.rev + 1, updatedAt: new Date().toISOString(), device: String(req.device || '') };
       props.setProperty('meta', JSON.stringify(next));
       // данные уже сохранены; если оформление листов не удастся, синхронизация всё равно успешна
@@ -165,6 +255,7 @@ function doPost(e) {
 
 function out(obj) {
   obj.v = VERSION;
+  obj.lv = typeof LOADER !== 'undefined' && LOADER ? LOADER.v : 0; // версия загрузчика: 0 — код вставлен целиком, по-старому
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
@@ -383,32 +474,30 @@ function addChart(sh, s, head, accent) {
    и ставится автоматическая проверка заказов каждые 5 минут. Найденные заказы хранятся на скрытом
    листе «_market» и уходят в приложение вместе с данными. Если заказ привязан в приложении к сборке,
    скрипт сам меняет её статус: отгружен — «В доставке», доставлен — «Продан», отменён — «Отменён». */
+/* пункты меню «OPEN Computers». Пункт с номером id вызывает функцию загрузчика menu_<id> (их у него 60).
+   Номера не менять и не занимать повторно: открытое меню могло остаться от прошлой версии кода. null — разделитель */
+var MENU = [
+  [1, 'Подключить Яндекс Маркет', connectMarket], [2, 'Проверить заказы Маркета сейчас', pollMarketMenu], [3, 'Отключить Яндекс Маркет', disconnectMarket], null,
+  [4, 'Подключить возвраты Маркета', connectReturns], [5, 'Отключить возвраты Маркета', disconnectReturns], null,
+  [6, 'Подключить Ozon', connectOzon], [7, 'Проверить заказы Ozon сейчас', pollOzonMenu], [8, 'Отключить Ozon', disconnectOzon], null,
+  [9, 'Подключить Wildberries', connectWb], [10, 'Проверить заказы Wildberries сейчас', pollWbMenu], [11, 'Отключить Wildberries', disconnectWb], null,
+  [12, 'Подключить Авито', connectAvito], [13, 'Проверить заказы Авито сейчас', pollAvitoMenu], [14, 'Отключить Авито', disconnectAvito], null,
+  [15, 'Подключить онлайн-кассу АТОЛ', connectKassa], [16, 'Отключить онлайн-кассу', disconnectKassa], null,
+  [17, 'Сбросить ключ приложения', resetKey], [18, 'Сбросить требование версии приложения', resetNeedBuild]
+];
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('OPEN Computers')
-    .addItem('Подключить Яндекс Маркет', 'connectMarket')
-    .addItem('Проверить заказы Маркета сейчас', 'pollMarketMenu')
-    .addItem('Отключить Яндекс Маркет', 'disconnectMarket')
-    .addSeparator()
-    .addItem('Подключить возвраты Маркета', 'connectReturns')
-    .addItem('Отключить возвраты Маркета', 'disconnectReturns')
-    .addSeparator()
-    .addItem('Подключить Ozon', 'connectOzon')
-    .addItem('Проверить заказы Ozon сейчас', 'pollOzonMenu')
-    .addItem('Отключить Ozon', 'disconnectOzon')
-    .addSeparator()
-    .addItem('Подключить Wildberries', 'connectWb')
-    .addItem('Проверить заказы Wildberries сейчас', 'pollWbMenu')
-    .addItem('Отключить Wildberries', 'disconnectWb')
-    .addSeparator()
-    .addItem('Подключить Авито', 'connectAvito')
-    .addItem('Проверить заказы Авито сейчас', 'pollAvitoMenu')
-    .addItem('Отключить Авито', 'disconnectAvito')
-    .addSeparator()
-    .addItem('Подключить онлайн-кассу АТОЛ', 'connectKassa')
-    .addItem('Отключить онлайн-кассу', 'disconnectKassa')
-    .addSeparator()
-    .addItem('Сбросить ключ приложения', 'resetKey')
-    .addToUi();
+  var m = SpreadsheetApp.getUi().createMenu('OPEN Computers');
+  MENU.forEach(function (it) { if (it) m.addItem(it[1], 'menu_' + it[0]); else m.addSeparator(); });
+  if (typeof LOADER !== 'undefined' && LOADER && LOADER.items) {
+    m.addSeparator();
+    LOADER.items.forEach(function (it) { m.addItem(it[0], it[1]); });
+  }
+  m.addToUi();
+}
+function menuRun(id) {
+  var it = MENU.filter(function (x) { return x && x[0] === +id; })[0];
+  if (it) return it[2]();
+  SpreadsheetApp.getUi().alert('Этот пункт меню устарел — обновите страницу таблицы.');
 }
 
 /* ---------- Онлайн-касса АТОЛ Онлайн (протокол v5, ФФД 1.2) ----------
@@ -1627,6 +1716,7 @@ function wHash(salt, pass) {
   return h;
 }
 function workerApi(req) {
+  if ((Math.floor(+req.build) || 0) < W_MIN_BUILD) return out({ ok: false, update: true, error: OLD_WORKER });
   var props = PropertiesService.getScriptProperties();
   // вход — под своей блокировкой: перебор паролей не должен тормозить синхронизацию, а счётчик попыток — сбиваться от одновременных запросов
   if (req.action === 'w-login') {
@@ -1652,7 +1742,7 @@ function workerApi(req) {
     if (req.action === 'w-logout') { props.deleteProperty('wt_' + req.token); return out({ ok: true }); }
     if (req.action === 'w-state') return out({ ok: true, state: wState(data, ses, now) });
     if (req.action === 'w-photo-get' && ses.can.ship) {
-      if (!wPhotoKnown(data, String(req.photo || ''))) return out({ ok: false, error: 'Фото не найдено' });
+      if (!wPhotoKnown(data, ses, String(req.photo || ''))) return out({ ok: false, error: 'Фото не найдено' });
       var wpg = photoGet(String(req.photo));
       return out(wpg ? { ok: true, data: wpg } : { ok: false, error: 'Фото уже удалено: хранятся последние ' + PHOTO_KEEP });
     }
@@ -1661,9 +1751,9 @@ function workerApi(req) {
     if (req.action === 'w-receive' && ses.can.receive) op = wReceiveOp(data, ses, req.id);
     else if (req.action === 'w-accept' && ses.can.receive) op = wAcceptOps(data, ses, req);
     else if (req.action === 'w-fav' && ses.can.receive) op = wFavOp(data, req);
-    else if (req.action === 'w-check' && ses.can.ship) op = wCheckOp(data, req);
-    else if (req.action === 'w-photo' && ses.can.ship) op = wPhotoOp(data, req);
-    else if (req.action === 'w-photo-del' && ses.can.ship) op = wPhotoDelOp(data, req);
+    else if (req.action === 'w-check' && ses.can.ship) op = wCheckOp(data, ses, req);
+    else if (req.action === 'w-photo' && ses.can.ship) op = wPhotoOp(data, ses, req);
+    else if (req.action === 'w-photo-del' && ses.can.ship) op = wPhotoDelOp(data, ses, req);
     else if (req.action === 'w-recv-fix' && ses.can.receive) op = wRecvFix(data, ses, req, now);
     else if (req.action === 'w-recv-undo' && ses.can.receive) op = wRecvUndo(data, ses, req, now);
     else if (req.action === 'w-build-undo' && ses.can.build) op = wBuildUndo(data, ses, req, now);
@@ -1678,15 +1768,15 @@ function workerApi(req) {
     }
     else if (req.action === 'w-ship' && ses.can.ship) {
       var sb = (data.builds || []).filter(function (b) { return b.id === +req.id; })[0];
-      if (!sb || sb.status !== 'В продаже') return out({ ok: false, error: 'Сборка уже не ждёт отправки — обновите список' });
+      if (!sb || sb.status !== 'В продаже' || !wMine(data, ses, sb)) return out({ ok: false, error: 'Сборка уже не ждёт отправки — обновите список' });
       if (wCheckMissing(data, sb)) return out({ ok: false, error: 'Сначала заполните чек-лист: ' + wCheckMissing(data, sb) });
       op = { t: 'ship', id: +req.id, sale: wPrice(req.sale) };
       var shipWorks = wShipWorks(data, ses, sb);
       if (shipWorks.length) op = { list: [op].concat(shipWorks) }; // пункты чек-листа сами попадают в «Мои записи»
-    } else if (req.action === 'w-link' && ses.can.ship) op = wLinkOp(data, req);
+    } else if (req.action === 'w-link' && ses.can.ship) op = wLinkOp(data, ses, req);
     else if (req.action === 'w-sell' && ses.can.ship) {
-      op = wSellOp(data, req);
-      var sellWorks = op.error || !req.shipped ? [] : wShipWorks(data, ses, wFreeBuild(data, req.id));
+      op = wSellOp(data, ses, req);
+      var sellWorks = op.error || !req.shipped ? [] : wShipWorks(data, ses, wFreeBuild(data, ses, req.id));
       if (sellWorks.length) op = { list: [op].concat(sellWorks) };
     }
     else return out({ ok: false, error: 'forbidden' });
@@ -1751,6 +1841,29 @@ function wSession(token, props, data) {
   var loc = st.app.loc && locs.some(function (l) { return l.id === st.app.loc; }) ? st.app.loc : (locs[0] && locs[0].id) || 'loc_main';
   return { staff: st, loc: loc, can: { receive: sec.indexOf('receive') >= 0, build: sec.indexOf('build') >= 0, ship: sec.indexOf('ship') >= 0, works: sec.indexOf('works') >= 0 && wPayMode(st) === 'piece' } };
 }
+/* магазины: если торговых точек несколько, у каждой свои сборки — те же правила, что recShopIn в главном приложении.
+   Сотрудник работает в своём магазине; привязанный к складу — в магазине из карточки, иначе в первом */
+function wStores(data) { return (data.locations || []).filter(function (l) { return l && l.kind === 'store'; }); }
+function wStoreOk(data, id) { return !!id && wStores(data).some(function (l) { return l.id === id; }); }
+function wFirstShop(data) { var s = wStores(data)[0] || (data.locations || [])[0]; return s ? s.id : ''; }
+function wStaffShop(data, st) {
+  if (st && wStoreOk(data, st.shop)) return st.shop;
+  if (st && st.app && wStoreOk(data, st.app.loc)) return st.app.loc;
+  return wFirstShop(data);
+}
+function wBuildShop(data, b) {
+  if (wStoreOk(data, b.shop)) return b.shop;
+  if (b.builtBy) {
+    var s = (data.staff || []).filter(function (v) { return v.id === b.builtBy; })[0];
+    if (s && wStoreOk(data, s.shop)) return s.shop;
+    if (s && s.app && wStoreOk(data, s.app.loc)) return s.app.loc;
+  }
+  return wFirstShop(data);
+}
+/* сборка магазина этого сотрудника; при одном магазине — любая */
+function wMine(data, ses, b) {
+  return !!b && (wStores(data).length < 2 || wBuildShop(data, b) === wStaffShop(data, ses.staff));
+}
 function wLocQty(x, loc, data) {
   if ((data.locations || []).length < 2) return +x.qty || 0;
   return (x.locs && +x.locs[loc]) || 0;
@@ -1771,7 +1884,7 @@ function wState(data, ses, now) {
     favs: ses.can.receive ? (settings.favs || []) : [],
     platforms: ses.can.ship ? (settings.platforms || []).map(function (p) { return p.name; }) : [],
     orders: ses.can.ship || ses.can.build ? wOrders(data) : [],
-    free: ses.can.ship ? builds.filter(function (b) { return b.status === 'Черновик' && b.kind !== 'parts' && (b.components || []).length; }).map(function (b) { return { id: b.id, name: b.name, parts: b.components.length, comps: wComps(b) }; }) : [],
+    free: ses.can.ship ? builds.filter(function (b) { return b.status === 'Черновик' && b.kind !== 'parts' && (b.components || []).length && wMine(data, ses, b); }).map(function (b) { return { id: b.id, name: b.name, parts: b.components.length, comps: wComps(b) }; }) : [],
     me: { name: ses.staff.name, role: ses.staff.role }, company: (data.settings && data.settings.companyName) || 'OPEN Computers', accent: (data.settings && data.settings.accent) || '',
     loc: (data.locations || []).length > 1 ? locName : '', can: ses.can, nextName: tpl.replace('{n}', String(builds.length + 1)),
     cats: ((data.settings && data.settings.categories) || []).map(function (c) { return c.name; }),
@@ -1779,7 +1892,7 @@ function wState(data, ses, now) {
       .map(function (x) { return { id: x.id, name: x.name, cat: x.cat, qty: wLocQty(x, loc, data) }; }) : [],
     waiting: ses.can.receive ? stock.filter(function (x) { return !arrived(x) && (+x.qty || 0) > 0 && ((data.locations || []).length < 2 || wLocQty(x, loc, data) > 0); })
       .map(function (x) { return { id: x.id, name: x.name, cat: x.cat, qty: (data.locations || []).length < 2 ? +x.qty : wLocQty(x, loc, data), bought: String(x.purchaseAt || '').slice(0, 10), expected: String(x.receivedAt || '').slice(0, 10) }; }) : [],
-    ship: ses.can.ship ? builds.filter(function (b) { return b.status === 'В продаже'; }).map(function (b) {
+    ship: ses.can.ship ? builds.filter(function (b) { return b.status === 'В продаже' && wMine(data, ses, b); }).map(function (b) {
       var m = b.market || b.ozon || b.wb || b.avito || null;
       return { id: b.id, name: b.name, platform: b.platform || '', src: b.market ? 'market' : b.ozon ? 'ozon' : b.wb ? 'wb' : b.avito ? 'avito' : '', sale: +b.sale || 0, unsell: b.soldBy === ses.staff.id && String(b.soldAt || '').slice(0, 10) === today, order: m ? String(m.orderId || m.postingId || '') : '', shipBy: (m && m.shipBy) || '', parts: (b.components || []).length, comps: wComps(b), check: wCheckCfg(data) ? wCheckRow(data, b) : null, need: m && m.offerId ? wNeed(data, b.market ? 'market' : b.ozon ? 'ozon' : b.wb ? 'wb' : 'avito', m.offerId) : null };
     }) : [],
@@ -1918,33 +2031,33 @@ function wCheckRow(data, b) {
   var c = b.check || {};
   return { done: !wCheckMissing(data, b), ok: c.ok || [], photos: (c.photos || []).map(function (p) { return { id: p.id }; }) };
 }
-function wCheckBuild(data, id) {
+function wCheckBuild(data, ses, id) {
   var b = (data.builds || []).filter(function (v) { return v.id === +id; })[0];
-  return b && (b.status === 'В продаже' || b.status === 'Черновик') ? b : null;
+  return b && (b.status === 'В продаже' || b.status === 'Черновик') && wMine(data, ses, b) ? b : null;
 }
-function wCheckOp(data, req) {
-  var cfg = wCheckCfg(data), b = wCheckBuild(data, req.id);
+function wCheckOp(data, ses, req) {
+  var cfg = wCheckCfg(data), b = wCheckBuild(data, ses, req.id);
   if (!cfg) return { error: 'Чек-лист выключен' };
   if (!b) return { error: 'Сборка уже не ждёт отправки — обновите список' };
   var sent = Array.isArray(req.ok) ? req.ok.map(String) : [];
   return { t: 'check', id: b.id, ok: cfg.items.filter(function (v) { return sent.indexOf(v) >= 0; }) };
 }
-function wPhotoOp(data, req) {
-  var b = wCheckBuild(data, req.id);
+function wPhotoOp(data, ses, req) {
+  var b = wCheckBuild(data, ses, req.id);
   if (!wCheckCfg(data)) return { error: 'Чек-лист выключен' };
   if (!b) return { error: 'Сборка уже не ждёт отправки — обновите список' };
   if (((b.check && b.check.photos) || []).length >= 6) return { error: 'К сборке можно добавить до 6 фото' };
   var ph = photoPut(req.data, b.id);
   return ph.error ? ph : { t: 'photo', id: b.id, photo: ph.id };
 }
-function wPhotoDelOp(data, req) {
-  var b = wCheckBuild(data, req.id), id = String(req.photo || '');
+function wPhotoDelOp(data, ses, req) {
+  var b = wCheckBuild(data, ses, req.id), id = String(req.photo || '');
   if (!b || !((b.check && b.check.photos) || []).some(function (p) { return p.id === id; })) return { error: 'Фото не найдено' };
   photoDel(id);
   return { t: 'photo-del', id: b.id, photo: id };
 }
-function wPhotoKnown(data, id) {
-  return (data.builds || []).some(function (b) { return ((b.check && b.check.photos) || []).some(function (p) { return p.id === id; }); });
+function wPhotoKnown(data, ses, id) {
+  return (data.builds || []).some(function (b) { return wMine(data, ses, b) && ((b.check && b.check.photos) || []).some(function (p) { return p.id === id; }); });
 }
 /* фото хранятся в скрытом листе таблицы: новые разрешения Google не нужны. Строка — кусок фото,
    самые старые снимки удаляются, чтобы таблица не разрасталась */
@@ -2018,12 +2131,12 @@ function wBuildUndo(data, ses, req, now) {
 }
 function wShipUndo(data, ses, req, now) {
   var b = (data.builds || []).filter(function (v) { return v.id === +req.id; })[0];
-  if (!b || b.shippedBy !== ses.staff.id || b.status !== 'В доставке' || String(b.shipDate || '').slice(0, 10) !== now.slice(0, 10)) return { error: 'Эту отгрузку может отменить только руководитель' };
+  if (!b || b.shippedBy !== ses.staff.id || b.status !== 'В доставке' || !wMine(data, ses, b) || String(b.shipDate || '').slice(0, 10) !== now.slice(0, 10)) return { error: 'Эту отгрузку может отменить только руководитель' };
   return { t: 'ship-undo', id: b.id };
 }
 function wUnsell(data, ses, req, now) {
   var b = (data.builds || []).filter(function (v) { return v.id === +req.id; })[0];
-  if (!b || b.soldBy !== ses.staff.id || b.status !== 'В продаже' || String(b.soldAt || '').slice(0, 10) !== now.slice(0, 10)) return { error: 'Эту продажу может отменить только руководитель' };
+  if (!b || b.soldBy !== ses.staff.id || b.status !== 'В продаже' || !wMine(data, ses, b) || String(b.soldAt || '').slice(0, 10) !== now.slice(0, 10)) return { error: 'Эту продажу может отменить только руководитель' };
   return { t: 'unsell', id: b.id };
 }
 /* сдельные работы: прайс-лист назначает руководитель. Цена и сумма считаются здесь, а не в приложении сотрудника */
@@ -2188,26 +2301,27 @@ function wNewOp(data, req, n) {
   }
   return { t: 'new', item: { id: Date.now() * 1000 + n, name: name, cat: cat, qty: qty, spec: spec } };
 }
-function wFreeBuild(data, id) {
+function wFreeBuild(data, ses, id) {
   var b = (data.builds || []).filter(function (v) { return v.id === +id; })[0];
-  return b && b.status === 'Черновик' && b.kind !== 'parts' ? b : null;
+  return b && b.status === 'Черновик' && b.kind !== 'parts' && wMine(data, ses, b) ? b : null;
 }
-function wLinkOp(data, req) {
+function wLinkOp(data, ses, req) {
   var src = String(req.src || ''), cfg = W_SRC.hasOwnProperty(src) ? W_SRC[src] : null;
   if (!cfg) return { error: 'Неизвестная площадка' };
   var o = (cfg.read().orders || {})[String(req.order || '')];
   if (!o || !wOrderActive(src, o)) return { error: 'Заказ уже не активен — обновите список' };
   if (wOrderLinked(data, src, o.id)) return { error: 'Этот заказ уже привязан к другой сборке' };
-  if (!wFreeBuild(data, req.id)) return { error: 'Сборка уже занята — обновите список' };
+  if (!wFreeBuild(data, ses, req.id)) return { error: 'Сборка уже занята — обновите список' };
   var first = (o.items || [])[0] || {};
   return { t: 'link', id: +req.id, src: src, order: { id: o.id, orderNo: o.orderNo || '', campaignId: o.campaignId || 0, rid: o.rid || '', offerId: first.offerId || '', firstName: first.name || '', total: +o.total || 0, created: o.created || '' } };
 }
-function wSellOp(data, req) {
-  if (!wFreeBuild(data, req.id)) return { error: 'Сборка уже занята — обновите список' };
+function wSellOp(data, ses, req) {
+  var fb = wFreeBuild(data, ses, req.id);
+  if (!fb) return { error: 'Сборка уже занята — обновите список' };
   var platform = String(req.platform || ''), sale = wPrice(req.sale);
   if (!((data.settings && data.settings.platforms) || []).some(function (p) { return p.name === platform; })) return { error: 'Выберите площадку' };
   if (!sale) return { error: 'Укажите цену продажи' };
-  if (req.shipped && wCheckMissing(data, wFreeBuild(data, req.id))) return { error: 'Сначала заполните чек-лист: ' + wCheckMissing(data, wFreeBuild(data, req.id)) };
+  if (req.shipped && wCheckMissing(data, fb)) return { error: 'Сначала заполните чек-лист: ' + wCheckMissing(data, fb) };
   return { t: 'sell', id: +req.id, platform: platform, sale: sale, shipped: !!req.shipped };
 }
 function wBuildOp(data, ses, req, now) {
@@ -2222,7 +2336,7 @@ function wBuildOp(data, ses, req, now) {
   }
   var tpl = (data.settings && data.settings.buildNameTemplate) || 'Сборка #{n}';
   var name = String(req.name || '').trim().slice(0, 80) || tpl.replace('{n}', String((data.builds || []).length + 1));
-  return { t: 'build', build: { id: Date.now() * 1000 + Math.floor(Math.random() * 1000), name: name, components: comps } };
+  return { t: 'build', build: { id: Date.now() * 1000 + Math.floor(Math.random() * 1000), name: name, components: comps, shop: wStores(data).length > 1 ? wStaffShop(data, ses.staff) : '' } };
 }
 /* действие сотрудника над данными. Повторное применение ничего не ломает — так его можно наложить
    заново на данные, которые прислало устройство владельца (см. push в doPost) */
@@ -2375,7 +2489,7 @@ function applyWorkerOp(data, op) {
     });
     var cost = op.build.components.reduce(function (a, c) { return a + (+c.cost || 0); }, 0);
     data.builds.push({ id: op.build.id, name: op.build.name, components: op.build.components, cost: Math.round(cost * 100) / 100, platform: '', status: 'Черновик',
-      sale: 0, received: 0, fee: 0, tax: 0, orderDate: '', shipDate: '', paidAt: '', returned: false, market: null, kind: 'pc', builtBy: op.staff, builtAt: op.at });
+      sale: 0, received: 0, fee: 0, tax: 0, orderDate: '', shipDate: '', paidAt: '', returned: false, market: null, kind: 'pc', builtBy: op.staff, builtAt: op.at, shop: String(op.build.shop || '') });
     return '';
   }
   return 'Неизвестное действие';
@@ -2416,5 +2530,239 @@ function removeEmptyDefault() {
   ss.getSheets().forEach(function (sh) {
     if (/^(Лист1|Sheet1)$/.test(sh.getName()) && sh.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(sh);
   });
+}
+`;
+
+/* Загрузчик: в таблицу вставляется он, а не код выше. Основной код (SHEETS_SCRIPT без строки с KEY) выпуск кладёт на сайт
+   подписанным файлом script-code.json (папка «Выпуск обновлений», release.js); загрузчик скачивает его по кнопке
+   «Обновить скрипт», проверяет подпись при каждом запуске и запускает. Адрес веб-приложения при обновлении не меняется.
+   SHEETS_NEED_LOADER — какой загрузчик нужен нынешнему коду. Поднимать вместе с LOADER_V, когда коду понадобился
+   новый сервис Google (упомянуть его в ldScopes_) или новая точка входа (таймер — через timer_ и onTimer). */
+const SHEETS_LOADER_VERSION = 2; // 2 — знает о смене ключа из приложения (ldKeyNow_)
+const SHEETS_NEED_LOADER = 1;
+const SHEETS_LOADER = String.raw`/* OPEN Computers — загрузчик скрипта этой Google Таблицы. Ничего здесь не меняйте.
+   Основной код загрузчик скачивает с сайта приложения и перед каждым запуском проверяет подпись разработчика:
+   подменённый или повреждённый код не запустится. Обновить код: кнопка в приложении (Настройки → Синхронизация)
+   или меню таблицы «OPEN Computers → Обновить скрипт». Ключ ниже должен совпадать с ключом в приложении. */
+var KEY = '__KEY__';
+var LOADER_V = 2;
+var CODE_SHEET = '_code', CODE_PREV = '_code_prev';
+var CODE_PUB = 'bd819b62cb75318b2959491c88e7b0b12ecaae2ee31561f5d94aa7ecfc57d14d48d3e26856a199b66cbf0c96308369bd621f88c3941779e5f84910525ba079c2c2d8d8dd722aff24f4defbf0f21236e80fc3d6d46f7543c24777b105d7acf483fada581cb9e515075680fd8a55cb2b90ce6289650ea7b51cd3f3fc59259935d73ce2ad782616342a4a32ad66501f2499a4e4e61470eec0432a06c1dbd54ebe929ac6386a108f14a74e87c7171cdb078901fb98197b72763288aa469686fe4d22c5f89505cd0941ffea81cc26c46347c39af11480bb7f2f002084446a0796b20587a16a8ebd774e9335e91c8dd4fc14fe855b40c63963009a502a425efb9a6e97';
+
+/* точки входа: веб-приложение, меню и таймеры. Все они здесь, чтобы обновлению кода не нужно было вставлять загрузчик заново */
+function doGet(e) { return ldRun_('doGet', [e]); }
+function doPost(e) {
+  var req = null;
+  try { req = JSON.parse(e.postData.contents); } catch (err) {}
+  if (req && req.action === 'script-update') {
+    if (!ldKeyOk_(req.key)) return ldOut_({ ok: false, error: 'key' });
+    ldSaveUrl_(req.codeUrl);
+    return ldOut_(ldInstallLocked_());
+  }
+  if (req && req.codeUrl && !/^w-/.test(String(req.action || '')) && ldKeyOk_(req.key)) ldSaveUrl_(req.codeUrl);
+  return ldRun_('doPost', [e]);
+}
+function onOpen(e) { ldRun_('onOpen', [e]); }
+function marketPoll(e) { return ldRun_('marketPoll', [e]); }
+function ozonPoll(e) { return ldRun_('ozonPoll', [e]); }
+function wbPoll(e) { return ldRun_('wbPoll', [e]); }
+function avitoPoll(e) { return ldRun_('avitoPoll', [e]); }
+function returnsPoll(e) { return ldRun_('returnsPoll', [e]); }
+function timer_(e) { return ldRun_('onTimer', [e]); }
+function menu_1() { return ldRun_('menuRun', [1]); } function menu_2() { return ldRun_('menuRun', [2]); } function menu_3() { return ldRun_('menuRun', [3]); } function menu_4() { return ldRun_('menuRun', [4]); } function menu_5() { return ldRun_('menuRun', [5]); }
+function menu_6() { return ldRun_('menuRun', [6]); } function menu_7() { return ldRun_('menuRun', [7]); } function menu_8() { return ldRun_('menuRun', [8]); } function menu_9() { return ldRun_('menuRun', [9]); } function menu_10() { return ldRun_('menuRun', [10]); }
+function menu_11() { return ldRun_('menuRun', [11]); } function menu_12() { return ldRun_('menuRun', [12]); } function menu_13() { return ldRun_('menuRun', [13]); } function menu_14() { return ldRun_('menuRun', [14]); } function menu_15() { return ldRun_('menuRun', [15]); }
+function menu_16() { return ldRun_('menuRun', [16]); } function menu_17() { return ldRun_('menuRun', [17]); } function menu_18() { return ldRun_('menuRun', [18]); } function menu_19() { return ldRun_('menuRun', [19]); } function menu_20() { return ldRun_('menuRun', [20]); }
+function menu_21() { return ldRun_('menuRun', [21]); } function menu_22() { return ldRun_('menuRun', [22]); } function menu_23() { return ldRun_('menuRun', [23]); } function menu_24() { return ldRun_('menuRun', [24]); } function menu_25() { return ldRun_('menuRun', [25]); }
+function menu_26() { return ldRun_('menuRun', [26]); } function menu_27() { return ldRun_('menuRun', [27]); } function menu_28() { return ldRun_('menuRun', [28]); } function menu_29() { return ldRun_('menuRun', [29]); } function menu_30() { return ldRun_('menuRun', [30]); }
+function menu_31() { return ldRun_('menuRun', [31]); } function menu_32() { return ldRun_('menuRun', [32]); } function menu_33() { return ldRun_('menuRun', [33]); } function menu_34() { return ldRun_('menuRun', [34]); } function menu_35() { return ldRun_('menuRun', [35]); }
+function menu_36() { return ldRun_('menuRun', [36]); } function menu_37() { return ldRun_('menuRun', [37]); } function menu_38() { return ldRun_('menuRun', [38]); } function menu_39() { return ldRun_('menuRun', [39]); } function menu_40() { return ldRun_('menuRun', [40]); }
+function menu_41() { return ldRun_('menuRun', [41]); } function menu_42() { return ldRun_('menuRun', [42]); } function menu_43() { return ldRun_('menuRun', [43]); } function menu_44() { return ldRun_('menuRun', [44]); } function menu_45() { return ldRun_('menuRun', [45]); }
+function menu_46() { return ldRun_('menuRun', [46]); } function menu_47() { return ldRun_('menuRun', [47]); } function menu_48() { return ldRun_('menuRun', [48]); } function menu_49() { return ldRun_('menuRun', [49]); } function menu_50() { return ldRun_('menuRun', [50]); }
+function menu_51() { return ldRun_('menuRun', [51]); } function menu_52() { return ldRun_('menuRun', [52]); } function menu_53() { return ldRun_('menuRun', [53]); } function menu_54() { return ldRun_('menuRun', [54]); } function menu_55() { return ldRun_('menuRun', [55]); }
+function menu_56() { return ldRun_('menuRun', [56]); } function menu_57() { return ldRun_('menuRun', [57]); } function menu_58() { return ldRun_('menuRun', [58]); } function menu_59() { return ldRun_('menuRun', [59]); } function menu_60() { return ldRun_('menuRun', [60]); }
+
+function ldMenuUpdate() {
+  var ui = SpreadsheetApp.getUi(), r = ldInstallLocked_();
+  ui.alert(!r.ok ? 'Не удалось обновить скрипт: ' + r.error : r.same ? 'У вас последняя версия скрипта: ' + r.v + '.' : 'Скрипт обновлён до версии ' + r.v + '. Обновите страницу таблицы, чтобы обновилось и меню.');
+}
+/* откат — только вручную: загрузчик сам никогда не ставит версию старее установленной */
+function ldMenuRollback() {
+  var ui = SpreadsheetApp.getUi(), prev = ldParse_(ldReadText_(CODE_PREV)), cur = ldLoad_();
+  if (!prev || ldCheck_(prev, true)) { ui.alert('Прошлой версии скрипта нет.'); return; }
+  if (ui.alert('Вернуть прошлую версию скрипта?', 'Сейчас версия ' + (cur ? cur.v : '—') + ', прошлая — ' + prev.v + '. Делайте это, только если после обновления что-то перестало работать: потом обновите скрипт снова кнопкой в приложении.', ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
+  var lk = LockService.getScriptLock();
+  if (!lk.tryLock(25000)) { ui.alert('Таблица занята — повторите через минуту.'); return; }
+  try {
+    var txt = JSON.stringify(prev);
+    ldWrite_(CODE_SHEET, txt);
+    if (cur) ldWrite_(CODE_PREV, JSON.stringify(cur));
+    PropertiesService.getScriptProperties().setProperty('codeFloor', String(+prev.v));
+    ldCache_(txt);
+  } finally { lk.releaseLock(); }
+  ui.alert('Вернул версию ' + prev.v + '. Обновите страницу таблицы.');
+}
+
+/* запуск основного кода: подпись проверяется каждый раз — код в скрытом листе мог изменить любой редактор таблицы */
+var LD_MOD = null;
+function ldRun_(name, args) {
+  var get;
+  try { get = ldModule_(name === 'onOpen'); }
+  catch (err) {
+    var msg = 'Скрипт таблицы не запустился: ' + ldMsg_(err) + '. Откройте приложение → Настройки → Синхронизация → «Обновить скрипт таблицы».';
+    if (name === 'doGet' || name === 'doPost') return ldOut_({ ok: false, error: msg });
+    if (name === 'onOpen') { ldMenu_(); return; }
+    if (/^menu/.test(name)) { try { SpreadsheetApp.getUi().alert(msg); } catch (e2) {} return; }
+    throw err;
+  }
+  var fn = get(name);
+  if (typeof fn !== 'function') {
+    if (name === 'onOpen') { ldMenu_(); return; }
+    throw new Error('в коде скрипта нет ' + name + ' — обновите скрипт');
+  }
+  return fn.apply(null, args || []);
+}
+function ldModule_(offline) {
+  if (LD_MOD) return LD_MOD;
+  var b = ldLoad_(), bad = ldCheck_(b, false);
+  if (bad && !offline) { // нет кода, подменён или старее установленного — берём с сайта
+    var r = ldInstall_();
+    if (r.ok) { b = ldLoad_(); bad = ldCheck_(b, false); } else bad = bad + (r.error ? '; ' + r.error : '');
+  }
+  if (bad) throw new Error(bad);
+  LD_MOD = ldCompile_(b);
+  return LD_MOD;
+}
+function ldCompile_(b) {
+  var items = [['Обновить скрипт', 'ldMenuUpdate'], ['Вернуть прошлую версию скрипта', 'ldMenuRollback']];
+  return new Function('KEY', 'LOADER', b.code + '\n;return function (n) { try { return eval(n); } catch (e) { return null; } };')(KEY, { v: LOADER_V, code: +b.v, items: items });
+}
+function ldMenu_() {
+  try { SpreadsheetApp.getUi().createMenu('OPEN Computers').addItem('Обновить скрипт', 'ldMenuUpdate').addItem('Вернуть прошлую версию скрипта', 'ldMenuRollback').addToUi(); } catch (e) {}
+}
+
+/* проверка: есть подпись разработчика, версия не старее установленной, загрузчик подходит */
+function ldFloor_() { return +PropertiesService.getScriptProperties().getProperty('codeFloor') || 0; }
+function ldCheck_(b, anyVersion) {
+  if (!b || typeof b.code !== 'string' || !b.sig) return 'код скрипта ещё не загружен';
+  if (!(+b.v > 0)) return 'у кода нет номера версии';
+  if (!anyVersion && +b.v < ldFloor_()) return 'версия ' + b.v + ' старее установленной ' + ldFloor_();
+  if (+b.needLoader > LOADER_V) return 'этой версии нужен новый загрузчик: один раз вставьте код скрипта из приложения заново (Настройки → Синхронизация → «Код скрипта для таблицы»)';
+  if (!ldVerify_('OPEN-SCRIPT\n' + b.v + '\n' + b.needLoader + '\n' + b.code, b.sig)) return 'подпись кода не сошлась — код подменён или повреждён';
+  return '';
+}
+function ldHex_(bytes) { return bytes.map(function (x) { var v = (x + 256) % 256; return (v < 16 ? '0' : '') + v.toString(16); }).join(''); }
+/* RSA-подпись (PKCS#1 v1.5, SHA-256): s^65537 mod n должно дать дополненный отпечаток кода */
+function ldVerify_(msg, sig) {
+  var k2 = CODE_PUB.length, n = BigInt('0x' + CODE_PUB), s;
+  try { s = BigInt('0x' + ldHex_(Utilities.base64Decode(String(sig)))); } catch (e) { return false; }
+  if (s >= n) return false;
+  var m = s;
+  for (var i = 0; i < 16; i++) m = m * m % n;
+  m = m * s % n;
+  var em = m.toString(16);
+  while (em.length < k2) em = '0' + em;
+  var tail = '003031300d060960864801650304020105000420' + ldHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, msg, Utilities.Charset.UTF_8));
+  var pad = '';
+  while (pad.length < k2 - 4 - tail.length) pad += 'ff';
+  return em === '0001' + pad + tail;
+}
+
+/* установка с сайта: только подписанный код и не старее установленного; прошлая версия остаётся для отката */
+function ldInstallLocked_() {
+  var lk = LockService.getScriptLock();
+  if (!lk.tryLock(25000)) return { ok: false, error: 'busy' };
+  try { return ldInstall_(); } catch (err) { return { ok: false, error: ldMsg_(err) }; } finally { lk.releaseLock(); }
+}
+function ldInstall_() {
+  var url = PropertiesService.getScriptProperties().getProperty('codeUrl') || '';
+  if (!url) return { ok: false, error: 'адрес сайта приложения пока неизвестен — откройте приложение и нажмите «Синхронизировать сейчас»' };
+  var res;
+  try { res = UrlFetchApp.fetch(url + (url.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now(), { muteHttpExceptions: true, followRedirects: true }); }
+  catch (err) { return { ok: false, error: 'сайт приложения недоступен: ' + ldMsg_(err) }; }
+  if (res.getResponseCode() !== 200) return { ok: false, error: 'сайт приложения ответил ' + res.getResponseCode() };
+  var b = ldParse_(res.getContentText());
+  if (!b) return { ok: false, error: 'по адресу на сайте не код скрипта' };
+  var cur = ldLoad_(), bad = ldCheck_(b, false);
+  if (bad) return { ok: false, error: 'обновление отклонено: ' + bad };
+  if (cur && cur.sig === b.sig && !ldCheck_(cur, false)) return { ok: true, v: +b.v, same: true };
+  try { ldCompile_(b); } catch (err) { return { ok: false, error: 'новый код не запускается: ' + ldMsg_(err) }; }
+  var txt = JSON.stringify(b);
+  if (cur && !ldCheck_(cur, true) && cur.sig !== b.sig) ldWrite_(CODE_PREV, JSON.stringify(cur));
+  ldWrite_(CODE_SHEET, txt);
+  PropertiesService.getScriptProperties().setProperty('codeFloor', String(Math.max(ldFloor_(), +b.v)));
+  ldCache_(txt);
+  LD_MOD = null;
+  return { ok: true, v: +b.v, was: cur ? +cur.v || 0 : 0 };
+}
+
+/* хранение: скрытый лист (куски по 40 000 знаков) и быстрый кэш на 6 часов */
+function ldReadText_(name) {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  if (!sh || sh.getLastRow() < 1) return '';
+  return sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(function (r) { return String(r[0]).replace(/^~/, ''); }).join('');
+}
+function ldWrite_(name, text) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), sh = ss.getSheetByName(name) || ss.insertSheet(name), rows = [];
+  for (var i = 0; i < text.length; i += 40000) rows.push(['~' + text.slice(i, i + 40000)]);
+  sh.clearContents();
+  var range = sh.getRange(1, 1, rows.length, 1);
+  range.setNumberFormat('@');
+  range.setValues(rows);
+  if (!sh.isSheetHidden()) sh.hideSheet();
+}
+function ldParse_(t) { try { return t ? JSON.parse(t) : null; } catch (e) { return null; } }
+function ldLoad_() {
+  var txt = '';
+  try {
+    var c = CacheService.getScriptCache(), n = +(c.get('ldc_n') || 0);
+    if (n) {
+      var keys = [];
+      for (var i = 0; i < n; i++) keys.push('ldc_' + i);
+      var got = c.getAll(keys);
+      for (i = 0; i < n; i++) { if (got['ldc_' + i] == null) { txt = ''; break; } txt += got['ldc_' + i]; }
+    }
+  } catch (e) { txt = ''; }
+  if (!txt) { txt = ldReadText_(CODE_SHEET); if (txt) ldCache_(txt); }
+  return ldParse_(txt);
+}
+function ldCache_(txt) {
+  try {
+    var c = CacheService.getScriptCache(), m = {}, n = 0;
+    for (var i = 0; i < txt.length; i += 30000) m['ldc_' + (n++)] = txt.slice(i, i + 30000);
+    m.ldc_n = String(n);
+    c.putAll(m, 21600);
+  } catch (e) {}
+}
+
+function ldKeyOk_(k) {
+  k = String(k || '');
+  if (!/^[A-Za-z0-9_-]{16,80}$/.test(k)) return false;
+  var now = ldKeyNow_();
+  return now ? k === now : true; // копия шаблона: ключ запомнит основной код при первом подключении
+}
+/* действующий ключ: вписанный выше или тот, на который его сменили из приложения (так же, как keyNow в основном коде) */
+function ldKeyNow_() {
+  var p = PropertiesService.getScriptProperties(), saved = p.getProperty('syncKey') || '';
+  if (KEY === '__' + 'KEY__') return saved;
+  return saved && p.getProperty('syncKeyFor') === KEY ? saved : KEY;
+}
+function ldSaveUrl_(u) {
+  u = String(u || '');
+  if (!/^https:\/\/[^\s"'<>]{8,300}$/.test(u)) return;
+  var p = PropertiesService.getScriptProperties();
+  if (p.getProperty('codeUrl') !== u) p.setProperty('codeUrl', u);
+}
+function ldMsg_(err) { return String(err && err.message || err); }
+function ldOut_(obj) {
+  obj.lv = LOADER_V;
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+/* не вызывается: по этим строкам Google спрашивает разрешения, которые нужны основному коду */
+function ldScopes_() {
+  SpreadsheetApp.getActiveSpreadsheet(); SpreadsheetApp.getUi(); PropertiesService.getScriptProperties(); CacheService.getScriptCache();
+  LockService.getScriptLock(); LockService.getDocumentLock(); UrlFetchApp.fetch('https://example.com');
+  ScriptApp.getProjectTriggers(); ScriptApp.newTrigger('timer_'); ContentService.createTextOutput('');
+  Session.getScriptTimeZone(); Utilities.getUuid();
 }
 `;

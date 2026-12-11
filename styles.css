@@ -4908,3 +4908,90 @@ body[data-route="builds"]:has(.sx-undo.on) .toast{bottom:92px}
   :root:not([data-look="b"]) .nav-subi { height: 27px; }
   :root:not([data-look="b"]) .nav-brand span { display: none; }
 }
+/* =====================================================================
+   Склады и магазины (02.12.2026): переключатель точек над складом, метка точки у товара,
+   выбор «Склад / Магазин» в окне точки, «что общее» в настройках, выбор магазина в меню слева
+   ===================================================================== */
+.whp { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 10px; padding: 4px; border-radius: 11px; background: var(--card); border: 1px solid var(--border); width: max-content; max-width: 100%; }
+.whp-b { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 8px; font-size: 13.5px; font-weight: 500; color: var(--soft-ink); white-space: nowrap; transition: background-color .15s var(--ease-out), color .15s var(--ease-out); }
+.whp-b .ic { width: 16px; height: 16px; color: var(--muted); flex: none; }
+.whp-b span { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.whp-b em { font-style: normal; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.whp-b:not(.on):hover { background: var(--soft); color: var(--ink); }
+.whp-b.on { background: var(--ink); color: var(--card); font-weight: 600; }
+.whp-b.on .ic, .whp-b.on em { color: color-mix(in srgb, var(--card) 70%, transparent); }
+.whp-b:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.whl-loc { flex: 0 1 auto; min-width: 28px; display: inline-flex; align-items: center; gap: 4px; max-width: 160px; font-style: normal; font-size: 11px; font-weight: 500; line-height: 1; padding: 3px 6px 3px 5px; border-radius: 5px; color: var(--soft-ink); border: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.whl-loc .ic { width: 11px; height: 11px; flex: none; color: var(--muted); }
+.whl-loc span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.whl-it:has(.whl-loc):not(.big) .whl-n { flex: 1 0 46%; }
+.whl-it:has(.whl-loc) .whl-bar { width: 34px; }
+.whl-it.big .whl-loc { display: none; }
+/* окно точки: вид точки — две большие кнопки */
+.loc-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.loc-kind { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); text-align: left; color: var(--ink); transition: border-color .15s var(--ease-out), background-color .15s var(--ease-out); }
+.loc-kind b { display: block; font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.loc-kind small { display: block; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+.loc-kind-ic { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 9px; background: var(--soft); color: var(--soft-ink); }
+.loc-kind-ic .ic { width: 18px; height: 18px; }
+.loc-kind:not(.on):hover { background: var(--soft); }
+.loc-kind.on { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.loc-kind.on .loc-kind-ic { background: var(--ink); color: var(--card); }
+.loc-kind:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.loc-share { margin-top: 16px; }
+.loc-share-h { display: block; margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.loc-share .hint { display: block; margin-top: 6px; }
+/* выбор магазина в меню слева: кнопка под названием компании, список раскрывается в самом меню */
+.nav-shop { display: none; }
+@media (min-width: 1024px) {
+  .nav-shop { display: block; order: 0; margin: -8px 0 12px; }
+  .nav-shop-btn { display: flex; align-items: center; gap: 10px; width: 100%; height: 46px; padding: 0 10px 0 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--ink); text-align: left; transition: background-color .15s var(--ease-out), border-color .15s var(--ease-out); }
+  .nav-shop-btn > .ic { width: 18px; height: 18px; flex: none; color: var(--soft-ink); }
+  .nav-shop-btn span { flex: 1; min-width: 0; display: grid; }
+  .nav-shop-btn small { font-size: 11px; color: var(--muted); line-height: 1.2; }
+  .nav-shop-btn b { font-size: 14px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav-shop-btn .nav-shop-chev { width: 15px; height: 15px; flex: none; color: var(--muted); transform: rotate(90deg); transition: transform .24s cubic-bezier(0.23, 1, 0.32, 1); }
+  .nav-shop-btn.open .nav-shop-chev { transform: rotate(-90deg); }
+  .nav-shop-btn:hover, .nav-shop-btn.open { background: var(--soft); }
+  .nav-shop-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+  .nav-shop-menu { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .28s cubic-bezier(0.23, 1, 0.32, 1); }
+  .nav-shop-menu.open { grid-template-rows: 1fr; }
+  .nav-shop-in { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px; opacity: 0; transition: opacity .14s ease; }
+  .nav-shop-menu.open .nav-shop-in { padding-top: 4px; opacity: 1; transition: opacity .2s ease .05s; }
+  .nav-shop-it { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 10px 4px 12px; border-radius: 9px; text-align: left; color: var(--soft-ink); transition: background-color .15s var(--ease-out), color .15s var(--ease-out); }
+  .nav-shop-it > .ic { width: 16px; height: 16px; flex: none; color: var(--muted); }
+  .nav-shop-it span { flex: 1; min-width: 0; display: grid; }
+  .nav-shop-it b { font-size: 13.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav-shop-it small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav-shop-it .nav-shop-ok { width: 15px; height: 15px; flex: none; color: var(--ink); }
+  .nav-shop-it.on { background: var(--soft); color: var(--ink); }
+  .nav-shop-it.on b { font-weight: 600; }
+  .nav-shop-it:not(.on):hover { background: var(--soft); color: var(--ink); }
+  .nav-shop-it:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+}
+@media (min-width: 1024px) and (max-height: 800px) { .nav-shop { margin: -4px 0 8px; } .nav-shop-btn { height: 40px; } .nav-shop-it { min-height: 34px; } }
+@media (prefers-reduced-motion: reduce) { .nav-shop-menu, .nav-shop-in, .nav-shop-btn .nav-shop-chev { transition: none; } }
+/* ---------- Телефон и планшет: QR-код для подключения (Настройки → Синхронизация) ---------- */
+/* код всегда чёрный на белом — в тёмной теме тоже, иначе камера его не прочтёт */
+.pair { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 20px; align-items: start; margin-bottom: 12px; }
+.pair-qr { padding: 4px; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px var(--border); }
+.pair-qr .qr { display: block; width: 100%; height: auto; }
+.pair .inst-steps { margin: 4px 0 0; }
+.pair-lead { margin: 0 0 14px; max-width: 62ch; font-size: 14px; line-height: 1.5; color: var(--soft-ink); text-wrap: pretty; }
+.pair-err { margin: 0 0 14px; max-width: 62ch; font-size: 14px; line-height: 1.5; color: var(--danger-ink); }
+.pair-box > .cta, .pair-foot > .secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 0 16px; border-radius: 9px; font-size: 13.5px; font-weight: 600; }
+.pair-box > .cta:disabled { opacity: .6; cursor: default; }
+.pair-box > .cta + .field { margin-top: 16px; }
+.pair-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 6px; font-size: 13.5px; color: var(--soft-ink); }
+.pair-foot b { color: var(--ink); font-variant-numeric: tabular-nums; }
+/* правило про таблицу и смена ключа */
+.sy-rule { display: flex; gap: 12px; margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.sy-rule .ic { flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--ink); }
+.sy-rule p { margin: 0; max-width: 78ch; font-size: 13.5px; line-height: 1.5; color: var(--soft-ink); text-wrap: pretty; }
+.sy-rule b { color: var(--ink); font-weight: 600; }
+.key-row { display: flex; gap: 8px; align-items: center; }
+.key-row input { flex: 1; min-width: 0; }
+.key-row > .secondary { flex: none; min-height: 38px; padding: 0 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--card); font-size: 13.5px; font-weight: 600; white-space: nowrap; }
+.key-row > .secondary:disabled { opacity: .6; cursor: default; }
+@media (max-width: 560px) { .key-row { flex-wrap: wrap; } .key-row > .secondary { width: 100%; } }
+@media (max-width: 560px) { .pair { grid-template-columns: minmax(0, 1fr); } .pair-qr { max-width: 220px; } }
